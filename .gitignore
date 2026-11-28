@@ -41,3 +41,8 @@ packages/walk/blender/*.blend
 packages/walk/blender/build/
 packages/walk/blender/reference/
 packages/walk/blender/tripo/*.png
+
+# Kitbash: the VF-25 look-around viewer and its raw models, local only.
+packages/kitbash/viewer.html
+packages/kitbash/src/viewer.ts
+packages/kitbash/public/vf25/
