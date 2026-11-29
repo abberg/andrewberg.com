@@ -42,7 +42,10 @@ packages/walk/blender/build/
 packages/walk/blender/reference/
 packages/walk/blender/tripo/*.png
 
-# Kitbash: the VF-25 look-around viewer and its raw models, local only.
+# Kitbash: the look-around viewer, its raw models, and the other units it
+# was tried with (the VF-25 and the Destiny Gundam), local only.
 packages/kitbash/viewer.html
 packages/kitbash/src/viewer.ts
 packages/kitbash/public/vf25/
+packages/kitbash/public/vf25*.glb
+packages/kitbash/public/model.glb

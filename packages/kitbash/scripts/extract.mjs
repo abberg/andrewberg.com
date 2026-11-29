@@ -3,20 +3,17 @@
 // paints everything plastic, so the textures go too, as do the animations,
 // which are most of the file.
 //
-//   node packages/kitbash/scripts/extract.mjs ~/Desktop/model/c10_003_00.glb model.glb
-//
-// and for the VF-25 and the weapons it brings (from the c19_002_03 folder):
-//   node packages/kitbash/scripts/extract.mjs <folder>/c19_002_03.glb vf25.glb
-//   node packages/kitbash/scripts/extract.mjs <folder>/w002.glb vf25-gunpod.glb
-//   node packages/kitbash/scripts/extract.mjs <folder>/w006.glb vf25-missiles-l.glb
-//   node packages/kitbash/scripts/extract.mjs <folder>/w007.glb vf25-missiles-r.glb
+// For the Hi-Nu Gundam and its weapons (from the c03_002_00 folder):
+//   node packages/kitbash/scripts/extract.mjs <folder>/c03_002_00.glb hinu.glb
+//   node packages/kitbash/scripts/extract.mjs <folder>/w001.glb hinu-w001.glb
+// and so on for w002 to w011.
 import { NodeIO } from '@gltf-transform/core';
 import { ALL_EXTENSIONS } from '@gltf-transform/extensions';
 import { dedup, meshopt, prune } from '@gltf-transform/functions';
 import { MeshoptEncoder } from 'meshoptimizer';
 
 const source = process.argv[2];
-const target = process.argv[3] ?? 'model.glb';
+const target = process.argv[3] ?? 'hinu.glb';
 if (!source) throw new Error('Pass the path of the unit .glb, and the name to write in public/');
 await MeshoptEncoder.ready;
 const io = new NodeIO().registerExtensions(ALL_EXTENSIONS).registerDependencies({ 'meshopt.encoder': MeshoptEncoder });

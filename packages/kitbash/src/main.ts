@@ -38,24 +38,19 @@ controls.target.set(0, 1.1, 0);
 controls.enableDamping = true;
 controls.update();
 
-// The units, each about 20 units tall in the game's own scale (the figure is
-// shown at a tenth of that), cut up into pieces along with any weapons. The
-// Hi-Nu Gundam with its beam rifle, beam sabres, bazooka and six fin funnels by
-// default; ?model=vf25 for the VF-25S Messiah in its Armored Pack with its gun
-// pod and missiles, ?model=destiny for the Destiny Gundam on its own.
-// The sabre's beam blades are left out: untextured, they're plain white slabs.
-// The fin funnels fan out on their wings, this many degrees apart.
+// The Hi-Nu Gundam, about 20 units tall in the game's own scale (the figure
+// is shown at a tenth of that), cut up into pieces along with its beam
+// rifle, beam sabres, bazooka and six fin funnels. The sabre's beam blades
+// are left out: untextured, they're plain white slabs. The fin funnels fan
+// out on their wings, this many degrees apart.
 const funnelSplay = 15;
-const models = {
-  hinu: { files: ['hinu.glb', ...Array.from({ length: 11 }, (_, i) => `hinu-w${String(i + 1).padStart(3, '0')}.glb`)], keepTogether: [/^R_hand$/, /^L_hand$/, /^[LR]_funnel_Hanger$/], leaveOut: [/^w002_sword_/], mounts: [[/^([LR])_funnelBase0(\d)$/, 'funnelAttachAnimDmy_$10$2', name => THREE.MathUtils.degToRad(funnelSplay * (2 - Number(name.at(-1))))]] as Mount[] },
-  vf25: { files: ['vf25.glb', 'vf25-gunpod.glb', 'vf25-missiles-l.glb', 'vf25-missiles-r.glb'], keepTogether: [/^HandBase_[LR]$/] },
-  destiny: { files: ['model.glb'], keepTogether: [/^R_hand$/, /^L_hand$/] },
-};
-const asked = new URLSearchParams(location.search).get('model');
-const model = models[asked === 'vf25' || asked === 'destiny' ? asked : 'hinu'];
+const files = ['hinu.glb', ...Array.from({ length: 11 }, (_, i) => `hinu-w${String(i + 1).padStart(3, '0')}.glb`)];
+const keepTogether = [/^R_hand$/, /^L_hand$/, /^[LR]_funnel_Hanger$/];
+const leaveOut = [/^w002_sword_/];
+const mounts: Mount[] = [[/^([LR])_funnelBase0(\d)$/, 'funnelAttachAnimDmy_$10$2', name => THREE.MathUtils.degToRad(funnelSplay * (2 - Number(name.at(-1))))]];
 const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
-const scenes = await Promise.all(model.files.map(async file => (await loader.loadAsync(`./${file}`)).scene));
-const kit = makeKit(scenes.flatMap(scene => breakUp(scene)).filter(part => !('leaveOut' in model && model.leaveOut.some(pattern => pattern.test(part.name)))), model.keepTogether, 'mounts' in model ? model.mounts : []);
+const scenes = await Promise.all(files.map(async file => (await loader.loadAsync(`./${file}`)).scene));
+const kit = makeKit(scenes.flatMap(scene => breakUp(scene)).filter(part => !leaveOut.some(pattern => pattern.test(part.name))), keepTogether, mounts);
 if (import.meta.env.DEV) Object.assign(window, { kit, camera });
 
 // White styrene straight off the sprue, and the clear parts.
