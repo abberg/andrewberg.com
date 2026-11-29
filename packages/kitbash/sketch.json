@@ -1,0 +1,10 @@
+{
+  "title": "Kitbash",
+  "description": "A Hi-Nu Gundam and its weapons broken down into model-kit pieces along their bones, then flown back together by physics into a new seeded sculpture, with hazard-striped parts, ribbed hoses that climb on as pieces land, and red arrows tracing the build.",
+  "category": "3D study",
+  "order": 48,
+  "thumbnail": {
+    "path": "?thumbnail=1",
+    "readySelector": "html[data-thumbnail-ready=\"true\"]"
+  }
+}
