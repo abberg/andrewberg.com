@@ -285,6 +285,8 @@ export class Hoses {
       }) as [End, End];
       const mesh = new THREE.Mesh(new THREE.BufferGeometry(), rubber);
       mesh.castShadow = mesh.receiveShadow = true;
+      // It moves about, so its bounds would go stale.
+      mesh.frustumCulled = false;
       parent.add(mesh);
       this.hoses.push({ links, ends, mesh, radius, length: points.reduce((sum, p, i) => sum + (i ? p.distanceTo(points[i - 1]) : 0), 0) });
     }
@@ -379,8 +381,17 @@ export class Hoses {
       if (k >= 1 && Math.round(this.time * 60) % 30 === 0) this.release();
     }
     this.world.step(undefined, this.hooks);
+    this.moved = true;
+  }
+
+  // Lays the hoses' tubes along their links, once a frame however many
+  // steps it took: rebuilding them is the costly part.
+  draw() {
+    if (!this.moved) return;
+    this.moved = false;
     this.sync();
   }
+  private moved = false;
 
   private release() {
     for (const hose of this.hoses) for (const link of hose.links) {
@@ -427,12 +438,26 @@ export class Hoses {
       }
       const points = [hose.ends[0].at.clone(), ...hose.links.map(link => new THREE.Vector3().copy(link.translation())), hose.ends[1].at.clone()];
       const curve = new THREE.CatmullRomCurve3(points, false, 'centripetal');
-      hose.mesh.geometry.dispose();
       const tube = new THREE.TubeGeometry(curve, points.length * 3, hose.radius, 12, false);
       // u along the hose in the game's units, for the ribs.
       const uvs = tube.attributes.uv, length = curve.getLength();
       for (let i = 0; i < uvs.count; i++) uvs.setX(i, uvs.getX(i) * length);
-      hose.mesh.geometry = tube;
+      // The tube is the same size every time, so after the first its new
+      // shape is copied into the buffers already on the GPU rather than
+      // making new ones each frame, which some browsers choke on.
+      const geometry = hose.mesh.geometry;
+      if (geometry.attributes.position?.count === tube.attributes.position.count) {
+        for (const name of ['position', 'normal', 'uv']) {
+          const attribute = geometry.attributes[name] as THREE.BufferAttribute;
+          (attribute.array as Float32Array).set(tube.attributes[name].array as Float32Array);
+          attribute.needsUpdate = true;
+        }
+        tube.dispose();
+      } else {
+        geometry.dispose();
+        for (const name of ['position', 'normal', 'uv']) (tube.attributes[name] as THREE.BufferAttribute).setUsage(THREE.DynamicDrawUsage);
+        hose.mesh.geometry = tube;
+      }
     }
   }
 
