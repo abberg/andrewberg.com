@@ -9,7 +9,7 @@ import { traa } from 'three/addons/tsl/display/TRAANode.js';
 import { CORTAONode, loadOccluders } from './cortao';
 import { breakUp } from './parts';
 import { makeKit, type Mount } from './kit';
-import { assemble, random, type Placed } from './assemble';
+import { assemble, original, random, type Placed } from './assemble';
 import { checkered, striped } from './stripes';
 import { Assembly, type Pose } from './physics';
 import { Hoses, depth as ribDepth } from './hoses';
@@ -110,7 +110,8 @@ const hang = (how: 'lie' | 'rise' | 'still', matrices = groups.map(group => grou
   hoses?.dispose();
   hoses = undefined;
   hung = how !== 'lie';
-  if (!current || !settings.hoses) return;
+  // The designed figure (the easter egg) goes without hoses or arrows.
+  if (!current || !settings.hoses || settings.seed === designed) return;
   hoses = new Hoses(current.placed, matrices, current.ground, figure, settings, random(settings.seed * 31337 + 5), how !== 'still');
   if (how === 'rise') hoses.attach();
   if (how === 'lie') hoses.follow();
@@ -122,7 +123,7 @@ let ribbons: Ribbons | undefined;
 const tie = (how: 'draw' | 'still') => {
   ribbons?.dispose();
   ribbons = undefined;
-  if (!current || !settings.ribbons) return;
+  if (!current || !settings.ribbons || settings.seed === designed) return;
   ribbons = new Ribbons(groups, figure, camera.position, settings, random(settings.seed * 6007 + 9));
   if (how === 'draw') ribbons.start();
   else ribbons.show();
@@ -168,10 +169,55 @@ function paintPieces(placed: Placed[], rand: () => number) {
 
 // `from` carries on the pieces from where the last build left them, in its
 // own units, with `was` the figure's position then.
+// Seed 2062 is the easter egg: the figure built the way it was designed.
+const designed = 2062;
+// Where the weapons that aren't mounted go in the designed figure.
+// The rifle goes on the right hand's weapon bone, R_wep, as it stands in
+// the pose (the rig is left posed below). The rifle runs along its z with its
+// grip down its -y, and the hand's fingers run down its -y with the thumb
+// towards z: a quarter turn about x puts the grip across the fist and the
+// barrel out along the fingers.
+const grip = new THREE.Matrix4().makeRotationX(Math.PI / 2);
+const holders = (piece: Piece) => {
+  const hand = scenes[0].getObjectByName('R_wep');
+  if (piece.name === 'beamRifle' && hand) return hand.matrixWorld.clone().multiply(grip);
+  return undefined;
+};
+// And it strikes the game's still pose o010: each piece moved as its bone
+// moves from the bind pose into the pose. The hands are folded up again
+// from their fingers as they stand in the pose, curled round the grip,
+// rather than flat as they were bound.
+const { posed, posedKit } = await (async () => {
+  const pose: Record<string, { translation?: number[]; rotation?: number[]; scale?: number[] }> = await (await fetch('./hinu-o010.json')).json();
+  const unit = scenes[0];
+  unit.updateMatrixWorld(true);
+  const before = new Map(kit.map(piece => [piece, piece.bone.matrixWorld.clone()]));
+  unit.traverse(bone => {
+    const p = pose[bone.name];
+    if (p?.translation) bone.position.fromArray(p.translation);
+    if (p?.rotation) bone.quaternion.fromArray(p.rotation);
+    if (p?.scale) bone.scale.fromArray(p.scale);
+  });
+  unit.updateMatrixWorld(true);
+  const posedKit = kit.map(piece => {
+    if (piece.name !== 'L_hand' && piece.name !== 'R_hand') return piece;
+    const into = (bone: THREE.Object3D) => piece.shift.clone().multiply(piece.bone.matrixWorld.clone().invert()).multiply(bone.matrixWorld);
+    const meshes = [
+      ...piece.own.map(mesh => new THREE.Mesh(mesh.geometry.clone().applyMatrix4(piece.shift), mesh.material)),
+      ...piece.folds.map(({ mesh, bone }) => new THREE.Mesh(mesh.geometry.clone().applyMatrix4(into(bone)), mesh.material)),
+    ];
+    meshes.forEach(mesh => (mesh.name = piece.name));
+    return { ...piece, meshes };
+  });
+  const moved = new Map<Piece, THREE.Matrix4>();
+  kit.forEach((piece, i) => { if (!piece.loose) moved.set(posedKit[i], piece.bone.matrixWorld.clone().multiply(before.get(piece)!.invert()).multiply(piece.rest)); });
+  return { posed: moved, posedKit };
+})();
+
 const build = (from?: Map<Piece, Pose>, was?: THREE.Vector3) => {
   figure.traverse(object => {
-    const material = (object as THREE.Mesh).material as THREE.Material | undefined;
-    if (material && material !== styrene && material !== clear) material.dispose();
+    const material = (object as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+    for (const one of [material ?? []].flat()) if (one !== styrene && one !== clear) one.dispose();
   });
   hoses?.dispose();
   hoses = undefined;
@@ -182,10 +228,17 @@ const build = (from?: Map<Piece, Pose>, was?: THREE.Vector3) => {
   assembly?.dispose();
   assembly = undefined;
   groups = [];
-  const placed = assemble(kit, settings);
+  // The seed goes in the address, so a build can be shared or come back to.
+  if (!thumbnail) {
+    const url = new URL(location.href);
+    url.searchParams.set('seed', String(settings.seed));
+    history.replaceState(null, '', url);
+  }
+  const placed = settings.seed === designed ? original(posedKit, holders, posed) : assemble(kit, settings);
   // The stripes have their own generator, so changing them leaves the build alone.
   const rand = random(settings.seed * 7919 + 1);
-  const kinds = paintPieces(placed, rand);
+  // The designed figure is left plain white, as it came.
+  const kinds = settings.seed === designed ? placed.map(() => 'plain' as const) : paintPieces(placed, rand);
   placed.forEach(({ piece, matrix }, i) => {
     const group = new THREE.Group();
     group.matrixAutoUpdate = false;
@@ -214,7 +267,8 @@ const build = (from?: Map<Piece, Pose>, was?: THREE.Vector3) => {
   current = { placed, ground };
   const size = box.getSize(new THREE.Vector3());
   const height = size.y, radius = Math.max(size.length() / 2, 0.5);
-  const distance = radius / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2)) * 0.75;
+  // The designed figure is framed whole, standing.
+  const distance = radius / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2)) * (settings.seed === designed ? 1 : 0.75);
   if (from) aim = { target: new THREE.Vector3(0, height / 2, 0), distance };
   else {
     aim = undefined;
@@ -436,5 +490,5 @@ const frame = (now: number) => {
 // rather than all at once on the first frame.
 await renderer.compileAsync(scene, camera);
 renderer.setAnimationLoop(frame);
-if (import.meta.env.DEV) Object.assign(window, { advance, tick, rebuild, controls, renderer, settings, orbit: () => controls.autoRotateSpeed });
+if (import.meta.env.DEV) Object.assign(window, { advance, tick, rebuild, figure, controls, renderer, settings, orbit: () => controls.autoRotateSpeed });
 document.documentElement.dataset.thumbnailReady = 'true';
