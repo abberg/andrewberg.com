@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { float, passTexture, pow, texture3D, screenCoordinate, uniform, wgslFn } from 'three/tsl';
+import { float, passTexture, pow, texture, texture3D, screenCoordinate, uniform, wgslFn } from 'three/tsl';
 
 // wgslFn's typings don't take other wgslFn functions as includes, though it does.
 type Include = Parameters<typeof wgslFn>[1];
@@ -297,7 +297,7 @@ const quad = new THREE.QuadMesh(undefined as never);
 const drawing = new THREE.Vector2();
 let state: ReturnType<typeof THREE.RendererUtils.resetRendererState>;
 
-export class CORTAONode extends THREE.TempNode {
+export class CORTAONode extends THREE.Node {
   // How far the occlusion reaches, in world units, the most of the screen
   // height it may sample across, and how hard it shades: the result is
   // raised to this power.
@@ -392,27 +392,34 @@ export class CORTAONode extends THREE.TempNode {
     return undefined;
   }
 
+  // The passes' own materials are built once. They read their inputs as plain
+  // textures: a pass texture of this node would set it up again each time one
+  // is built, which rebuilt every pass every frame.
+  private built = false;
+
   setup() {
+    if (this.built) return this.textureNode;
+    this.built = true;
     this.pyramidMaterial.fragmentNode = pyramid({
       pixel: screenCoordinate.xy, depthTex: this.depthNode, normalTex: this.normalNode,
       size: this.size, nearFar: this.nearFar, seed: this.seed,
     });
     this.pyramidMaterial.needsUpdate = true;
     const traced = main({
-      pixel: screenCoordinate.xy, atlas: passTexture(this as never, this.atlas.texture), size: this.size,
+      pixel: screenCoordinate.xy, atlas: texture(this.atlas.texture), size: this.size,
       unproject: this.unproject, projection: this.projection, shape: this.shape, response: this.response,
       occluders: texture3D(this.occluders), options: this.options,
     });
     this.mainMaterial.fragmentNode = pow(traced as ReturnType<typeof float>, this.strength);
     this.mainMaterial.needsUpdate = true;
     this.filterMaterial.fragmentNode = filter({
-      pixel: screenCoordinate.xy, raw: passTexture(this as never, this.raw.texture), atlas: passTexture(this as never, this.atlas.texture),
+      pixel: screenCoordinate.xy, raw: texture(this.raw.texture), atlas: texture(this.atlas.texture),
       size: this.size, sensitivity: uniform(new THREE.Vector2(64, 16)),
     });
     this.filterMaterial.needsUpdate = true;
     this.accumulateMaterial.fragmentNode = accumulate({
-      pixel: screenCoordinate.xy, current: passTexture(this as never, this.filtered.texture), atlas: passTexture(this as never, this.atlas.texture),
-      history: passTexture(this as never, this.history.texture), size: this.size, unproject: this.unproject, reproject: this.reproject, blend: this.blend,
+      pixel: screenCoordinate.xy, current: texture(this.filtered.texture), atlas: texture(this.atlas.texture),
+      history: texture(this.history.texture), size: this.size, unproject: this.unproject, reproject: this.reproject, blend: this.blend,
     });
     this.accumulateMaterial.needsUpdate = true;
     return this.textureNode;

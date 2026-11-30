@@ -3,7 +3,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import GUI from 'three/addons/libs/lil-gui.module.min.js';
-import { builtinAOContext, colorToDirection, directionToColor, mrt, normalView, output, pass, sample, screenUV, velocity, vec4 } from 'three/tsl';
+import { builtinAOContext, unpackRGBToNormal, packNormalToRGB, mrt, normalView, output, pass, sample, screenUV, velocity, vec4 } from 'three/tsl';
 import { ao as gtao } from 'three/addons/tsl/display/GTAONode.js';
 import { traa } from 'three/addons/tsl/display/TRAANode.js';
 import { CORTAONode, loadOccluders } from './cortao';
@@ -63,7 +63,7 @@ for (const piece of kit) for (const mesh of piece.meshes) {
 }
 
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.type = THREE.PCFShadowMap;
 sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
 sun.shadow.bias = -0.0005;
@@ -321,8 +321,8 @@ addEventListener('resize', () => {
 // which smooths the edges and the AO's noise.
 const prepass = pass(scene, camera);
 prepass.transparent = false;
-prepass.setMRT(mrt({ output: directionToColor(normalView) }));
-const prepassNormal = sample(uv => colorToDirection(prepass.getTextureNode().sample(uv)));
+prepass.setMRT(mrt({ output: packNormalToRGB(normalView) }));
+const prepassNormal = sample(uv => unpackRGBToNormal(prepass.getTextureNode().sample(uv)));
 const occlusion = gtao(prepass.getTextureNode('depth'), prepassNormal, camera);
 occlusion.resolutionScale = 0.5;
 occlusion.useTemporalFiltering = true;
@@ -354,7 +354,12 @@ look.add(settings, 'aoSamples', 4, 32, 1).name('CORTAO samples').onChange(() => 
 look.add(cortao.blend, 'value', 0.02, 1, 0.01).name('AO new per frame');
 look.add(settings, 'aoStrength', 0, 4, 0.05).name('AO strength').onChange(() => { occlusion.scale.value = cortao.strength.value = settings.aoStrength; });
 
-const frame = () => {
+// One step of everything that moves: the build, the hoses and ribbons, and
+// the camera's easing. Each step is 1/60 s of the build, and they run at a
+// fixed rate whatever the display's: twice that, so the build plays at
+// double speed, as it was tuned to look on a 120 Hz screen.
+const rate = 120;
+const tick = () => {
   const building = !!assembly && !assembly.finished;
   if (building) {
     assembly!.step(1 / 60);
@@ -390,15 +395,46 @@ const frame = () => {
   orbitSpeed = THREE.MathUtils.lerp(orbitSpeed, pace, 1 / 60 * 1.2);
   controls.autoRotate = !dragging && orbitSpeed !== 0;
   controls.autoRotateSpeed = orbitSpeed * orbiting * orbiting * (3 - 2 * orbiting);
-  controls.update();
+};
+
+// Steps the build on by `steps`, then draws it: the orbit turns by as much
+// as those steps' worth of time (the controls take it in 60ths of a second
+// of the orbit's speed), and the hoses' tubes are laid once.
+const advance = (steps: number) => {
+  for (let i = 0; i < steps; i++) tick();
+  controls.update(steps / 60);
+  hoses?.draw();
   // Nothing to draw into while the page has no size, as in a hidden frame.
   if (innerWidth && innerHeight) pipeline.render();
+  // The loader goes once a couple of frames are drawn, the first having
+  // waited on everything being got ready for the GPU.
+  if (++drawn === 2) {
+    const loading = document.getElementById('loading');
+    loading?.classList.add('done');
+    loading?.addEventListener('transitionend', () => loading.remove());
+  }
   if (timing) renderer.resolveTimestampsAsync('render').then(ms => {
     if (typeof ms !== 'number' || !ms) return;
     const w = window as unknown as { gpuTime?: number };
     w.gpuTime = w.gpuTime === undefined ? ms : w.gpuTime * 0.95 + ms * 0.05;
   });
 };
+
+// The display's frames, however often they come, owe the build a step for
+// every 1/rate s since the last; after a long gap (a hidden tab) it doesn't
+// try to catch up more than a few steps.
+let last: number | undefined, owed = 0, drawn = 0;
+const frame = (now: number) => {
+  owed += Math.min(0.1, last === undefined ? 0 : (now - last) / 1000) * rate;
+  last = now;
+  const steps = Math.min(8, Math.floor(owed));
+  owed -= steps;
+  if (owed > 1) owed = 0;
+  advance(steps);
+};
+// The scene's materials made ready for the GPU first, behind the loader,
+// rather than all at once on the first frame.
+await renderer.compileAsync(scene, camera);
 renderer.setAnimationLoop(frame);
-if (import.meta.env.DEV) Object.assign(window, { frame, rebuild, controls, renderer, settings, orbit: () => controls.autoRotateSpeed });
+if (import.meta.env.DEV) Object.assign(window, { advance, tick, rebuild, controls, renderer, settings, orbit: () => controls.autoRotateSpeed });
 document.documentElement.dataset.thumbnailReady = 'true';
