@@ -333,3 +333,31 @@ function glue(kit: Piece[], options: Options, start: Placed[] = []): Placed[] {
     return Math.floor(rand() * open.length);
   }
 }
+
+// The figure as it was designed: every piece back where it came from, or
+// where `pose` puts it, the
+// weapons that aren't mounted on it held or stowed by `holders`, which says
+// for a weapon's piece where its grip goes, or leaves it out. Pieces come
+// parent first, so each one is built onto something already standing.
+export function original(kit: Piece[], holders: (piece: Piece, at: (name: string) => THREE.Matrix4 | undefined) => THREE.Matrix4 | undefined, pose = new Map<Piece, THREE.Matrix4>()): Placed[] {
+  const stand = (piece: Piece) => pose.get(piece) ?? piece.rest;
+  const at = (name: string) => { const piece = kit.find(p => p.name === name); return piece && stand(piece); };
+  const rigRoot = (piece: Piece) => { let p = piece; while (p.loose && p.parent?.loose) p = p.parent; return p; };
+  const where = new Map<Piece, THREE.Matrix4>();
+  for (const piece of kit) {
+    if (!piece.loose) { where.set(piece, stand(piece).clone()); continue; }
+    const hold = holders(rigRoot(piece), at);
+    if (hold) where.set(piece, hold.clone().multiply(piece.rest));
+  }
+  const placed: Placed[] = [];
+  const index = new Map<Piece, number>();
+  const pending = [...where.keys()];
+  while (pending.length) {
+    const i = pending.findIndex(piece => !piece.parent || index.has(piece.parent) || !where.has(piece.parent) || (piece.loose && !piece.parent.loose));
+    const piece = pending.splice(i < 0 ? 0 : i, 1)[0];
+    const parent = piece.loose && !piece.parent?.loose ? -1 : piece.parent ? index.get(piece.parent) ?? -1 : -1;
+    index.set(piece, placed.length);
+    placed.push({ piece, matrix: where.get(piece)!, plug: new THREE.Vector3(), parent });
+  }
+  return placed;
+}

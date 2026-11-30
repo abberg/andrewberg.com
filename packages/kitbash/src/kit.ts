@@ -22,6 +22,20 @@ export interface Piece {
   reach: number;
   // Its biggest flat patches, for gluing pieces face to face.
   faces: Face[];
+  // Where it stands in the original figure, and the piece it hangs from
+  // there. A weapon that isn't mounted stands round its own grip instead,
+  // and has `loose` set.
+  rest: THREE.Matrix4;
+  // The bone it hangs from in the (grafted) rig.
+  bone: THREE.Object3D;
+  // A folded piece's own meshes and the folded-in ones, each in its own
+  // bone's space, so it can be folded again in another pose; and how far
+  // its meshes were shifted in to their plug.
+  own: THREE.Mesh[];
+  folds: { mesh: THREE.Mesh; bone: THREE.Object3D }[];
+  shift: THREE.Matrix4;
+  parent?: Piece;
+  loose: boolean;
 }
 
 // keepTogether names the bones whose pieces are folded into one: everything
@@ -63,6 +77,7 @@ export function makeKit(parts: Part[], keepTogether: RegExp[], mounts: Mount[] =
   // Fold the hands' fingers and armour into the hands.
   const folded = new Set<Part>();
   const meshesOf = new Map<Part, THREE.Mesh[]>(parts.map(part => [part, [...part.meshes]]));
+  const foldsOf = new Map<Part, { mesh: THREE.Mesh; bone: THREE.Object3D }[]>();
   for (const part of parts) {
     if (!keepTogether.some(pattern => pattern.test(part.name))) continue;
     const toHand = inverse(part.rest);
@@ -71,6 +86,8 @@ export function makeKit(parts: Part[], keepTogether: RegExp[], mounts: Mount[] =
       if (!other || other === part) return;
       const into = toHand.clone().multiply(other.rest);
       for (const mesh of other.meshes) {
+        if (!foldsOf.has(part)) foldsOf.set(part, []);
+        foldsOf.get(part)!.push({ mesh, bone: other.bone });
         const copy = new THREE.Mesh(mesh.geometry.clone().applyMatrix4(into), mesh.material);
         meshesOf.get(part)!.push(copy);
       }
@@ -108,7 +125,8 @@ export function makeKit(parts: Part[], keepTogether: RegExp[], mounts: Mount[] =
     }
     const axis = sphere.center.lengthSq() > 1e-6 ? sphere.center.clone().normalize() : new THREE.Vector3(0, -1, 0);
     const sides = box.getSize(new THREE.Vector3()).toArray().sort((a, b) => b - a);
-    pieces.set(part, { name: part.name, meshes: meshesOf.get(part)!, sockets: [], centre: sphere.center, size: sphere.radius, axis, length: sides[0], thickness: sides[1], reach: 0, faces: findFaces(meshesOf.get(part)!) });
+    const rest = part.rest.clone().multiply(inverse(shifts.get(part) ?? new THREE.Matrix4()));
+    pieces.set(part, { name: part.name, meshes: meshesOf.get(part)!, sockets: [], centre: sphere.center, size: sphere.radius, axis, length: sides[0], thickness: sides[1], reach: 0, faces: findFaces(meshesOf.get(part)!), rest, bone: part.bone, own: part.meshes, folds: foldsOf.get(part) ?? [], shift: shifts.get(part) ?? new THREE.Matrix4(), loose: false });
   }
   // Pieces with nothing above them (the body and the waist both hang off the
   // rig's centre, and the weapons have rigs of their own) plug into the
@@ -127,6 +145,9 @@ export function makeKit(parts: Part[], keepTogether: RegExp[], mounts: Mount[] =
       ? frame(trunkFaces[loose++ % trunkFaces.length])
       : (shifts.get(parent)?.clone() ?? new THREE.Matrix4()).multiply(inverse(parent.rest)).multiply(part.rest);
     pieces.get(parent)!.sockets.push({ at, size: pieces.get(part)!.size });
+    const piece = pieces.get(part)!;
+    piece.parent = pieces.get(parentOf(part) ?? trunk);
+    piece.loose = rigOf(part) !== unit;
   }
   for (const piece of pieces.values()) {
     piece.reach = Math.max(0, ...piece.sockets.map(socket => new THREE.Vector3().setFromMatrixPosition(socket.at).length()));
