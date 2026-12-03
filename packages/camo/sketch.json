@@ -1,0 +1,10 @@
+{
+  "title": "Camo",
+  "description": "Armored Troopers from Votoms painted in six real camouflage schemes, from Swedish barracuda and German lozenge to US MERDC, plus one grown live by reaction diffusion, each tagged with its name and katakana. Spin one hard enough and it falls over and gets back up.",
+  "category": "3D study",
+  "order": 49,
+  "thumbnail": {
+    "path": "?thumbnail=1",
+    "readySelector": "html[data-thumbnail-ready=\"true\"]"
+  }
+}
