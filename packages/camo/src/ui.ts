@@ -55,7 +55,7 @@ const css = `
 .bar button { display: none; align-items: center; gap: 8px; padding: 6px 12px; cursor: pointer;
   font: 700 13px/1 'Barlow', 'Helvetica Neue', sans-serif; text-transform: uppercase; letter-spacing: 0.08em; color: #1b1b19;
   background: #efece3; border: 2px solid #1b1b19; border-radius: 3px; box-shadow: 2px 2px 0 #1b1b19; }
-.bar.nav { left: calc(50% + 148px); } /* under the selected mech, which sits right of the pane */
+.bar.nav { left: var(--nav-x, 50%); } /* under the selected mech */
 .bar.nav button { display: flex; }
 .bar button:hover { background: #fff; }
 .bar button:active { transform: translate(2px, 2px); box-shadow: none; }
@@ -104,8 +104,8 @@ body.phone .pane.open { max-height: 58dvh; overflow-y: auto; }
 :is(body.phone, body.squat) .pane .swatch { grid-column: 2; margin: 12px 0 14px; }
 :is(body.phone, body.squat) .pane label { margin-bottom: 14px; }
 body.phone .bar.nav { left: 12px; right: 12px; bottom: calc(var(--sheet, 56px) + 12px); transform: none; justify-content: space-between; transition: bottom 0.3s ease; }
-:is(body.phone, body.squat) .bar.nav .hint { display: none; }
-:is(body.phone, body.squat) .bar.nav .back { display: flex; }
+:is(body.phone, body.squat, body.tight) .bar.nav .hint { display: none; }
+:is(body.phone, body.squat, body.tight) .bar.nav .back { display: flex; }
 :is(body.phone, body.squat) .bar.nav button { min-height: 40px; padding: 0 14px; }
 /* Phones on their side: the pane is a sheet down the right, folded to a strip with its title
    running down it until opened; the label goes top left, PREV, ALL and NEXT stack under it,

@@ -394,10 +394,17 @@ const bar = thumbnail ? null : hint(() => step(-1), () => step(1), () => select(
 // A phone on its side has the height to spare least: there the sheet runs down the right,
 // folded to a strip, the label goes top left with PREV, ALL and NEXT stacked under it, and
 // the mech is framed between them and the sheet.
-let phone = false, squat = false, sheetOpen = false;
+// On a desktop: three columns, the pattern pane on the left, the label in a column of the same
+// width on the right, and the mech in the middle of the screen between them.
+let phone = false, squat = false, desk = false, sheetOpen = false;
+const COLUMN = 280, EDGE = 24; // px: the pane's column's width, and a column's margin from the edge
+/** The label's column: as wide as the pane's, but narrower in a narrow window so the middle
+ *  keeps 400px for the mech. */
+const labelColumn = () => Math.max(140, Math.min(COLUMN, innerWidth - 3 * EDGE - COLUMN - 400 - EDGE));
 /** How far a phone shrinks the selected mech's label: to fit across the top upright, and on
  *  its side, to fit above the buttons and in a column no wider than the room allows. */
 function tagFit(el: HTMLElement) {
+  if (desk) return Math.min(1, labelColumn() / el.offsetWidth);
   if (phone) return Math.min(1, (innerWidth - 32) / el.offsetWidth);
   const nav = document.querySelector<HTMLElement>('.bar')?.offsetHeight ?? 0;
   return Math.min(1, (innerHeight - 16 - 12 - nav - 12) / el.offsetHeight, (0.26 * innerWidth) / el.offsetWidth);
@@ -407,6 +414,15 @@ function frame(id: string) {
   const H = innerHeight, W = innerWidth, slot = SLOTS.findIndex(({ key }) => settings[key] === id);
   const el = tags.get(id), pane = details[slot]?.domElement;
   el?.classList.add('big');
+  if (desk) {
+    const nav = document.querySelector<HTMLElement>('.bar')?.offsetHeight ?? 0;
+    const side = EDGE + COLUMN + EDGE;
+    const room = { left: side, right: W - 2 * EDGE - labelColumn() };
+    // too narrow for the hint between PREV and NEXT: ALL instead, as on a phone
+    document.body.classList.toggle('tight', room.right - room.left < 460);
+    document.body.style.setProperty('--nav-x', `${(room.left + room.right) / 2}px`);
+    return { ...room, top: EDGE, bottom: H - 22 - nav - 36 }; // its near parts look bigger than its bounds
+  }
   if (squat) {
     const bar = document.querySelector<HTMLElement>('.bar')!.getBoundingClientRect();
     const tagW = el && !sheetOpen ? el.offsetWidth * tagFit(el) : 0;
@@ -450,7 +466,7 @@ function select(id: string | null, now = false) {
   let behind = -4;
   for (const [key, pivot] of [...pivots].sort(([a]) => (a === id ? -1 : 1))) {
     const target = pivot.userData.target ??= new THREE.Vector3();
-    if (key === id && (phone || squat)) {
+    if (key === id && (phone || squat || desk)) {
       // As big as fits the room between the label and the bar, turned any way round.
       const tan = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
       const { left, right, top, bottom } = frame(id), box = pivot.userData.box;
@@ -495,8 +511,10 @@ let hintHeight = 0;
 function arrange() {
   const shown = SLOTS.map(({ key }) => pivots.get(settings[key])!);
   const W = innerWidth, H = innerHeight;
-  phone = !thumbnail && W < H && W < 600;
+  phone = !thumbnail && W < H && W < 900; // a tablet held upright too: three columns don't fit
   squat = !thumbnail && W >= H && H < 500;
+  desk = !thumbnail && !phone && !squat;
+  document.body.classList.toggle('desk', desk);
   document.body.classList.toggle('phone', phone);
   document.body.classList.toggle('squat', squat);
   let cols = 3, rows = 2, pitchX = 3.6, pitchY = 5.4, top = (rows - 1) / 2 * pitchY; // metres
@@ -553,6 +571,7 @@ function label() {
     // The big label shrinks to fit the room between the mech and the window's right edge.
     const fit = big ? Math.min(1, (innerWidth - x - 24) / el.offsetWidth) : 1;
     if (big && phone) el.style.transform = `translate(16px, 16px) scale(${tagFit(el)})`; // across the top
+    else if (big && desk) el.style.transform = `translate(${innerWidth - EDGE - labelColumn()}px, ${EDGE}px) scale(${tagFit(el)})`; // its own column, level with the pane
     else if (big && squat) el.style.transform = `translate(${document.querySelector('.bar')!.getBoundingClientRect().left}px, 16px) scale(${tagFit(el)})`; // top left, over the buttons
     else el.style.transform = big ? `translate(${x}px, ${y}px) scale(${Math.max(fit, 0.3)})` : `translate(${x}px, ${y}px) scale(${layout.tagScale}) translateX(-50%)`;
   }
