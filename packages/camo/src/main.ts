@@ -244,7 +244,7 @@ const reliefLoading = new THREE.LoadingManager();
 const reliefLoader = new THREE.TextureLoader(reliefLoading);
 function reliefFor(id: string, source: THREE.MeshStandardMaterial) {
   const set = 'normals-deepbump';
-  const url = new URL(`${set}/${id}/${source.name}.webp`, BASE).href;
+  const url = new URL(`${set}/${id}/${source.name}.avif`, BASE).href;
   let t = reliefs.get(url);
   if (!t) {
     t = reliefLoader.load(url);
@@ -683,7 +683,10 @@ async function tumble(id: string) {
 
 const COLUMNS = 3;
 type SlotKey = (typeof SLOTS)[number]['key'];
-reliefLoading.onProgress = (_url, done, total) => status(`Loading surface detail: ${done} of ${total}`, 0.55 + 0.15 * done / total);
+// The relief maps download while the shaders build (below), which needs only the textures,
+// not their pictures; the status counts them only if they're still coming once that's done.
+let reliefWait = false;
+reliefLoading.onProgress = (_url, done, total) => { if (reliefWait) status(`Loading surface detail: ${done} of ${total}`, 0.9 + 0.08 * done / total); };
 const reliefsReady = new Promise<void>((done) => { reliefLoading.onLoad = done; });
 place();
 
@@ -887,18 +890,17 @@ floorPlane.receiveShadow = true;
 grid.add(floorPlane);
 grid.visible = false;
 scene.add(grid);
-// Before the loop starts: the textures, then each mech's shaders (the slow part on a phone),
-// a mech at a time so the status can count them off. compileAsync builds them in short
-// slices between frames and lets the GPU compile the pipelines in the background
-// (createRenderPipelineAsync, or KHR_parallel_shader_compile on WebGL), so the page keeps
-// breathing. Both passes are compiled as they'll render: the normal prepass and the lit pass.
+// Before the loop starts: each mech's shaders (the slow part on a phone), a mech at a time
+// so the status can count them off, and then the relief maps if they're not in yet.
+// compileAsync builds the shaders in short slices between frames and lets the GPU compile
+// the pipelines in the background (createRenderPipelineAsync, or KHR_parallel_shader_compile
+// on WebGL), so the page keeps breathing. Both passes are compiled as they'll render: the normal prepass and the lit pass.
 // Then one draw with that mech alone picks up what compileAsync can't reach (its shadow map,
 // and the first time round the post-processing), so even that comes a piece at a time.
-if (reliefs.size) await reliefsReady; // none with ?relief=bump
 {
   const shown = [...pivots.values()].filter((p) => p.visible);
   for (const [i, pivot] of shown.entries()) {
-    status(`Preparing shaders: ${i + 1} of ${shown.length}`, 0.7 + 0.28 * i / shown.length);
+    status(`Preparing shaders: ${i + 1} of ${shown.length}`, 0.55 + 0.35 * i / shown.length);
     for (const p of shown) p.visible = p === pivot;
     await prepass.compileAsync(renderer);
     await scenePass.compileAsync(renderer);
@@ -906,6 +908,11 @@ if (reliefs.size) await reliefsReady; // none with ?relief=bump
     pipeline.render();
   }
   for (const p of shown) p.visible = true;
+  if (reliefs.size) { // none with ?relief=bump
+    reliefWait = true;
+    status('Loading surface detail', 0.9);
+    await reliefsReady;
+  }
   status('Almost there', 0.98);
   await nextPaint();
 }
