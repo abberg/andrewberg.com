@@ -1,10 +1,20 @@
-import { access, mkdir, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { sketches, root, sitePublic, buildSketch } from './lib.mjs';
+// Umami Cloud analytics, counted on andrewberg.com only. The site layout carries the same tag; the thumbnail capture builds sketches without it.
+const analytics = '<script defer src="https://cloud.umami.is/script.js" data-website-id="be3df51d-7ca9-434d-871f-c770156324b4" data-domains="andrewberg.com"></script>';
+async function addAnalytics(id) {
+  const file = resolve(sitePublic, 'sketches', id, 'index.html');
+  const html = await readFile(file, 'utf8');
+  if (html.includes('cloud.umami.is')) return;
+  if (!html.includes('</head>')) throw new Error(`No </head> in ${file}`);
+  await writeFile(file, html.replace('</head>', `  ${analytics}\n  </head>`));
+}
 const items = await sketches();
 await rm(resolve(sitePublic, 'sketches'), { recursive: true, force: true });
 for (const item of items) {
   await buildSketch(item);
+  await addAnalytics(item.id);
   // A sketch with "listed": false is built and served but stays out of the gallery, so it needs no thumbnail.
   if (item.listed === false) continue;
   try { await access(resolve(sitePublic, 'thumbnails', `${item.id}.png`)); }
