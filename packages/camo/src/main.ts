@@ -20,6 +20,20 @@ const params = new URLSearchParams(location.search);
 const thumbnail = params.has('thumbnail');
 if (thumbnail) document.body.dataset.thumbnail = '';
 
+// The loading screen says what it's doing and how far along it is: on a phone the models
+// take a while to come down and the shaders a while to build, with the page frozen meanwhile.
+const loadingScreen = document.getElementById('loading')!;
+const t0 = performance.now();
+function status(text: string, share: number) {
+  document.getElementById('status')!.textContent = text;
+  loadingScreen.querySelector('i')!.style.transform = `scaleX(${share})`;
+  loadingScreen.setAttribute('aria-valuenow', String(Math.round(share * 100)));
+  if (import.meta.env.DEV) console.log(`${((performance.now() - t0) / 1000).toFixed(2)}s`, text);
+}
+/** Lets the browser paint the status before the next long step. */
+const nextPaint = () => new Promise((done) => requestAnimationFrame(() => setTimeout(done)));
+status('Starting up', 0.02);
+
 const renderer = new THREE.WebGPURenderer({ antialias: false }) // TRAA smooths the edges;
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.setSize(innerWidth, innerHeight);
@@ -65,6 +79,7 @@ function sunFor(id: string) {
     sun.shadow.camera.layers.set(sun.userData.layer);
     sun.shadow.bias = -0.0004;
     sun.shadow.normalBias = 0.03;
+    sun.shadow.autoUpdate = false; // redrawn only when its mech moves: shadowsIfMoved()
     scene.add(sun, sun.target);
     suns.set(id, sun);
   }
@@ -226,10 +241,11 @@ if (thumbnail) rd.run(6000);
 // upscale of it. Two sets: DeepBump's guess at the surface (scripts/deepbump-normals.mjs),
 // and one from the linework only, panel lines and vents cut in (scripts/normals.mjs).
 const reliefs = new Map<string, THREE.Texture>();
-const reliefLoader = new THREE.TextureLoader();
+const reliefLoading = new THREE.LoadingManager();
+const reliefLoader = new THREE.TextureLoader(reliefLoading);
 function reliefFor(id: string, source: THREE.MeshStandardMaterial) {
   const set = 'normals-deepbump';
-  const url = new URL(`${set}/${id}/${source.name}.webp`, BASE).href;
+  const url = new URL(`${set}/${id}/${source.name}.avif`, BASE).href;
   let t = reliefs.get(url);
   if (!t) {
     t = reliefLoader.load(url);
@@ -296,7 +312,21 @@ SLOTS.forEach(({ key }, i) => {
 // Only the six mechs on show are loaded. The tuning panel (?gui) can swap any model in, so
 // with it open they all are.
 const tuning = params.has('gui') && !thumbnail;
-const ats: AT[] = await Promise.all((tuning ? ids : SLOTS.map(({ key }) => settings[key])).map(loadAT));
+const wanted = tuning ? ids : SLOTS.map(({ key }) => settings[key]);
+// Bytes so far over the expected total: a model's size is known once its download starts.
+const got = new Map<string, number>(), sizes = new Map<string, number>();
+let loaded = 0;
+const download = () => {
+  const total = [...sizes.values()].reduce((a, b) => a + b, 0) / sizes.size * wanted.length || 1;
+  const share = Math.min([...got.values()].reduce((a, b) => a + b, 0) / total, 1);
+  status(`Loading mechs: ${loaded} of ${wanted.length}`, 0.05 + 0.5 * share);
+};
+download();
+const ats: AT[] = await Promise.all(wanted.map((id) => loadAT(id, (bytes, size) => {
+  got.set(id, bytes);
+  if (size) sizes.set(id, size);
+  download();
+}).then((at) => { loaded++; download(); return at; })));
 const clipOf: Record<string, string> = {};
 // Each mech hangs from a pivot at the middle of its posed body, so it turns on the spot.
 const pivots = new Map<string, THREE.Group>();
@@ -334,16 +364,12 @@ function place() {
     const at = ats.find((a) => a.id === settings[key])!;
     const pivot = pivots.get(at.id)!;
     pivot.visible = true;
-    // Rows of three, filled left to right, the whole grid centred.
-    const rows = Math.ceil(SLOTS.length / COLUMNS);
-    const col = i % COLUMNS, row = Math.floor(i / COLUMNS);
-    pivot.userData.home.set((col - (COLUMNS - 1) / 2) * 3.6, ((rows - 1) / 2 - row) * 5.4, 0);
-    pivot.position.copy(pivot.userData.home);
     pivot.rotation.y = 0;
     paint(at.scene, i, at.id);
-    sunFor(at.id).userData.centre.copy(pivot.position);
     if (key === 'merdcModel') merdc.setSites((at.scene.userData.sites ??= sampleSites(at.scene)));
   });
+  arrange();
+  for (const pivot of pivots.values()) pivot.position.copy(pivot.userData.home);
   select(null, true);
   light();
 }
@@ -361,23 +387,100 @@ function step(by: number) {
   const slot = SLOTS.findIndex(({ key }) => settings[key] === selected);
   select(settings[SLOTS[(slot + by + SLOTS.length) % SLOTS.length].key]);
 }
-const bar = thumbnail ? null : hint(() => step(-1), () => step(1));
+const bar = thumbnail ? null : hint(() => step(-1), () => step(1), () => select(null));
+// An upright phone has no room for the pane beside the mech: there the pane is a sheet along
+// the bottom (folded to its title until opened), PREV, ALL and NEXT ride on top of it, the
+// label goes across the top, and the mech is framed in the room left between them.
+// A phone on its side has the height to spare least: there the sheet runs down the right,
+// folded to a strip, the label goes top left with PREV, ALL and NEXT stacked under it, and
+// the mech is framed between them and the sheet.
+// On a desktop: three columns, the pattern pane on the left, the label in a column of the same
+// width on the right, and the mech in the middle of the screen between them.
+let phone = false, squat = false, desk = false, sheetOpen = false;
+const COLUMN = 280, EDGE = 24; // px: the pane's column's width, and a column's margin from the edge
+/** The label's column: as wide as the pane's, but narrower in a narrow window so the middle
+ *  keeps 400px for the mech. */
+const labelColumn = () => Math.max(140, Math.min(COLUMN, innerWidth - 3 * EDGE - COLUMN - 400 - EDGE));
+/** How far a phone shrinks the selected mech's label: to fit across the top upright, and on
+ *  its side, to fit above the buttons and in a column no wider than the room allows. */
+function tagFit(el: HTMLElement) {
+  if (desk) return Math.min(1, labelColumn() / el.offsetWidth);
+  if (phone) return Math.min(1, (innerWidth - 32) / el.offsetWidth);
+  const nav = document.querySelector<HTMLElement>('.bar')?.offsetHeight ?? 0;
+  return Math.min(1, (innerHeight - 16 - 12 - nav - 12) / el.offsetHeight, (0.26 * innerWidth) / el.offsetWidth);
+}
+/** The room, in pixels, that a phone leaves the selected mech. */
+function frame(id: string) {
+  const H = innerHeight, W = innerWidth, slot = SLOTS.findIndex(({ key }) => settings[key] === id);
+  const el = tags.get(id), pane = details[slot]?.domElement;
+  el?.classList.add('big');
+  if (desk) {
+    const nav = document.querySelector<HTMLElement>('.bar')?.offsetHeight ?? 0;
+    const side = EDGE + COLUMN + EDGE;
+    const room = { left: side, right: W - 2 * EDGE - labelColumn() };
+    // too narrow for the hint between PREV and NEXT: ALL instead, as on a phone
+    document.body.classList.toggle('tight', room.right - room.left < 460);
+    document.body.style.setProperty('--nav-x', `${(room.left + room.right) / 2}px`);
+    return { ...room, top: EDGE, bottom: H - 22 - nav - 36 }; // its near parts look bigger than its bounds
+  }
+  if (squat) {
+    const bar = document.querySelector<HTMLElement>('.bar')!.getBoundingClientRect();
+    const tagW = el && !sheetOpen ? el.offsetWidth * tagFit(el) : 0;
+    let sheet = 0;
+    if (pane) {
+      const safe = Math.max(0, parseFloat(getComputedStyle(pane).paddingRight) - 16);
+      sheet = (sheetOpen ? Math.min(0.42 * W, 340) : 52) + safe;
+    }
+    // Folded, the mech stands in the middle of the screen, as wide as it
+    // can be there without reaching the label and buttons; opened, in the middle of the room
+    // the sheet leaves. A little above the middle, and clear of the edges: its near parts look
+    // bigger than its bounds.
+    let left = bar.left + Math.max(bar.width, tagW) + 16, right = W - sheet - 16;
+    if (!sheetOpen) {
+      const mid = W / 2, half = Math.min(mid - left, right - mid);
+      left = mid - half;
+      right = mid + half;
+    }
+    return { left, right, top: 12, bottom: H - 34 };
+  }
+  // with the sheet open, the label makes way so the mech stays big enough to see the pattern change
+  const top = el && !sheetOpen ? 16 + el.offsetHeight * tagFit(el) + 14 : 16;
+  let sheet = 0;
+  if (pane) {
+    const safe = Math.max(0, parseFloat(getComputedStyle(pane).paddingBottom) - 16);
+    sheet = sheetOpen ? Math.min(0.58 * H, pane.scrollHeight) : 56 + safe;
+  }
+  document.body.style.setProperty('--sheet', `${sheet}px`);
+  const nav = document.querySelector<HTMLElement>('.bar')?.offsetHeight ?? 0;
+  return { left: 12, right: W - 12, top, bottom: H - sheet - 12 - nav - 14 };
+}
 function select(id: string | null, now = false) {
   selected = id;
+  if (!id) sheetOpen = false;
   const slot = SLOTS.findIndex(({ key }) => settings[key] === id);
-  details.forEach((pane, i) => pane.show(i === slot));
+  details.forEach((pane, i) => { pane.show(i === slot); pane.fold(sheetOpen); });
   bar?.say(id ? 'Drag to turn · Esc to go back' : 'Click a mech to look closer');
   bar?.nav(!!id);
-  for (const [key, pivot] of pivots) {
+  // The selected mech first: on a phone it can go a long way back to fit above the open
+  // sheet, and the rest stay further back still, behind it.
+  let behind = -4;
+  for (const [key, pivot] of [...pivots].sort(([a]) => (a === id ? -1 : 1))) {
     const target = pivot.userData.target ??= new THREE.Vector3();
-    if (key === id) {
+    if (key === id && (phone || squat || desk)) {
+      // As big as fits the room between the label and the bar, turned any way round.
+      const tan = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+      const { left, right, top, bottom } = frame(id), box = pivot.userData.box;
+      const ppm = Math.min((bottom - top) / pivot.userData.height, (right - left) / Math.max(box.max.x - box.min.x, box.max.z - box.min.z)); // px a metre
+      target.set(camera.position.x + ((left + right) / 2 - innerWidth / 2) / ppm, camera.position.y - ((top + bottom) / 2 - innerHeight / 2) / ppm, camera.position.z - innerHeight / (2 * tan * ppm));
+      behind = Math.min(behind, target.z - 4);
+    } else if (key === id) {
       // Close enough that it fills most of the view's height.
       const tan = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
       const away = Math.max(pivot.userData.height / (0.82 * 2 * tan), 4 / (tan * camera.aspect));
       // Centred in the room the pattern pane leaves on the right.
       const pane = thumbnail ? 0 : 296; // px: the pane's width and margin
       target.set((pane / 2) * (2 * away * tan) / innerHeight, GRID.y, camera.position.z - away);
-    } else target.copy(pivot.userData.home).setZ(id ? -4 : 0);
+    } else target.copy(pivot.userData.home).setZ(id ? behind : 0);
     if (now) pivot.position.copy(target);
   }
   renderer.domElement.style.cursor = id ? 'grab' : '';
@@ -396,19 +499,81 @@ const MECHA: Record<string, Mecha> = {
 const tags = new Map<string, HTMLElement>();
 if (!thumbnail) for (const id of pivots.keys()) if (MECHA[id]) tags.set(id, tag(MECHA[id]));
 const anchor = new THREE.Vector3();
+// Where the grid puts the mechs. On a desktop: rows of three, filled left to right, the whole
+// grid centred, framed by fit(). On a phone that leaves the mechs small and the labels, which
+// are sized in pixels, crowding them and the hint, so on a small screen the grid is laid out
+// in pixels instead: whichever of 2×3, 3×2 and 6×1 makes the mechs biggest in the window
+// (2×3 upright, 6×1 on its side), each row of mechs with its labels under it, the labels
+// scaled down to fit their column, and all of it clear of the hint at the bottom.
+const DESKTOP = { ...GRID };
+const layout = { tagScale: 1, labelY: -2.5 };
+let hintHeight = 0;
+function arrange() {
+  const shown = SLOTS.map(({ key }) => pivots.get(settings[key])!);
+  const W = innerWidth, H = innerHeight;
+  phone = !thumbnail && W < H && W < 900; // a tablet held upright too: three columns don't fit
+  squat = !thumbnail && W >= H && H < 500;
+  desk = !thumbnail && !phone && !squat;
+  document.body.classList.toggle('desk', desk);
+  document.body.classList.toggle('phone', phone);
+  document.body.classList.toggle('squat', squat);
+  let cols = 3, rows = 2, pitchX = 3.6, pitchY = 5.4, top = (rows - 1) / 2 * pitchY; // metres
+  if (Math.min(W, H) >= 500 || thumbnail || !W || !H) {
+    Object.assign(GRID, DESKTOP);
+    layout.tagScale = 1;
+    layout.labelY = -2.5;
+    fit();
+  } else {
+    const tall = Math.max(...shown.map((p) => p.userData.height)); // metres
+    const wide = Math.max(...shown.map((p) => p.userData.box.max.x - p.userData.box.min.x)) + 0.3;
+    const small = [...tags.values()].filter((el) => !el.classList.contains('big'));
+    const tagW = Math.max(1, ...small.map((el) => el.offsetWidth)), tagH = Math.max(0, ...small.map((el) => el.offsetHeight));
+    const hintEl = document.querySelector<HTMLElement>('.hint');
+    if (hintEl?.offsetHeight) hintHeight = hintEl.getBoundingClientRect().height; // the bar as the grid shows it, even while a mech is selected
+    const barTop = H - 22 - hintHeight;
+    const TOP = 14, SIDE = 8, GAP = 6, ROW = 12, room = Math.min(barTop, H) - 12 - TOP; // px
+    let best = { scale: 0, cols: 3, rows: 2, k: 1 };
+    for (const [c, r] of [[2, 3], [3, 2], [6, 1]]) {
+      const colPx = (W - 2 * SIDE) / c;
+      const k = Math.min(1, (colPx - 6) / tagW);
+      const scale = Math.min(colPx / wide, ((room + ROW) / r - ROW - GAP - tagH * k) / tall); // px a metre
+      if (scale > best.scale) best = { scale, cols: c, rows: r, k };
+    }
+    ({ cols, rows } = best);
+    const px = best.scale, rowPx = tall * px + GAP + tagH * best.k + ROW;
+    // the camera at the distance where a metre at the grid is px pixels, looking at its middle
+    const tan = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+    camera.position.set(0, 0, H / (2 * tan * px));
+    camera.lookAt(0, 0, 0);
+    GRID.y = 0;
+    pitchX = (W - 2 * SIDE) / cols / px;
+    pitchY = rowPx / px;
+    const first = TOP + (room + ROW - rows * rowPx) / 2 + (tall * px) / 2; // px down to the first row's middle
+    top = (H / 2 - first) / px;
+    layout.tagScale = best.k;
+    layout.labelY = -tall / 2 - GAP / px;
+  }
+  shown.forEach((pivot, i) => {
+    const col = i % cols, row = Math.floor(i / cols);
+    pivot.userData.home.set((col - (cols - 1) / 2) * pitchX, top - row * pitchY, 0);
+  });
+}
 function label() {
   for (const [id, el] of tags) {
     const pivot = pivots.get(id)!;
     const big = id === selected;
     el.classList.toggle('big', big);
-    el.classList.toggle('gone', !pivot.visible || (!!selected && !big));
+    el.classList.toggle('gone', !pivot.visible || (!!selected && !big) || (big && (phone || squat) && sheetOpen));
     // Grid: centred under the feet. Selected: beside the shoulder, to the right.
     const h = pivot.userData.height / 2, w = pivot.userData.box.max.x;
-    anchor.set(big ? w + 0.4 : 0, big ? h * 0.7 : -2.5, 0).add(pivot.position).project(camera); // the grid's labels line up along each row
+    anchor.set(big ? w + 0.4 : 0, big ? h * 0.7 : layout.labelY, 0).add(pivot.position).project(camera); // the grid's labels line up along each row
     const x = (anchor.x + 1) / 2 * innerWidth, y = (1 - anchor.y) / 2 * innerHeight;
     // The big label shrinks to fit the room between the mech and the window's right edge.
     const fit = big ? Math.min(1, (innerWidth - x - 24) / el.offsetWidth) : 1;
-    el.style.transform = big ? `translate(${x}px, ${y}px) scale(${Math.max(fit, 0.3)})` : `translate(${x}px, ${y}px) translateX(-50%)`;
+    if (big && phone) el.style.transform = `translate(16px, 16px) scale(${tagFit(el)})`; // across the top
+    else if (big && desk) el.style.transform = `translate(${innerWidth - EDGE - labelColumn()}px, ${EDGE}px) scale(${tagFit(el)})`; // its own column, level with the pane
+    else if (big && squat) el.style.transform = `translate(${document.querySelector('.bar')!.getBoundingClientRect().left}px, 16px) scale(${tagFit(el)})`; // top left, over the buttons
+    else el.style.transform = big ? `translate(${x}px, ${y}px) scale(${Math.max(fit, 0.3)})` : `translate(${x}px, ${y}px) scale(${layout.tagScale}) translateX(-50%)`;
   }
 }
 
@@ -512,6 +677,7 @@ function settle(dt: number) {
   for (const id of falling) floor(id);
   if (selected) focus.value = camera.position.z - pivots.get(selected)!.position.z;
   bokeh.value += ((selected ? settings.blur : 0) - bokeh.value) * ease;
+  blurIfNeeded();
   haze.value += ((selected ? settings.fog : 0) - haze.value) * ease;
   light();
 }
@@ -652,9 +818,15 @@ async function tumble(id: string) {
   at.scene.position.y = pivot.userData.rest;
 }
 
-const COLUMNS = 3;
 type SlotKey = (typeof SLOTS)[number]['key'];
+// The relief maps download while the shaders build (below), which needs only the textures,
+// not their pictures; the status counts them only if they're still coming once that's done.
+let reliefWait = false;
+reliefLoading.onProgress = (_url, done, total) => { if (reliefWait) status(`Loading surface detail: ${done} of ${total}`, 0.9 + 0.08 * done / total); };
+const reliefsReady = new Promise<void>((done) => { reliefLoading.onLoad = done; });
 place();
+// The labels' size, which the phone layout goes by, changes once their fonts are in.
+document.fonts.ready.then(() => { arrange(); select(selected); });
 
 // A line on each pattern, under its name in the pane.
 const ABOUT: Record<string, string> = {
@@ -678,6 +850,7 @@ if (gui) {
   // A pattern's pane sits on the left, out of the way of the mech in the middle.
   const detail = (slot: number, title: string) => {
     const pane = new Pane(title, ABOUT[title]);
+    pane.onFold = (open) => { if (!phone && !squat) return; sheetOpen = open; select(selected); };
     details[slot] = pane;
     return pane;
   };
@@ -803,13 +976,29 @@ const aoContext = builtinAOContext(occlusion.getTextureNode().sample(screenUV).r
 const pipeline = new THREE.RenderPipeline(renderer);
 // Then depth of field, focused on the selected mech, so the ones behind it go soft. With
 // nothing selected the bokeh eases to nothing and the grid is sharp.
-const focus = uniform(20), bokeh = uniform(0);
+const focus = uniform(20), bokeh = uniform(0), focusRange = uniform(3);
 // And haze: past the selected mech, everything fades toward the backdrop's gradient.
 const haze = uniform(0);
 const far = smoothstep(focus.add(2), focus.add(8), scenePass.getViewZNode().negate());
 const hazed = mix(lit.rgb, gradient, far.mul(haze));
 const smooth = traa(vec4(hazed, lit.a), scenePass.getTextureNode('depth'), scenePass.getTextureNode('velocity'), camera);
-pipeline.outputNode = dof(smooth, scenePass.getViewZNode(), focus, uniform(3), bokeh);
+// three's depth of field blends in a half-resolution copy wherever a mech is away from the
+// focus, even with no bokeh, which left the whole grid at half resolution. So with nothing
+// selected it's left out altogether (fewer passes, too). As the bokeh eases in or out, the
+// distance it takes to go out of focus widens toward infinity, so the blur fades to nothing
+// before it's dropped and grows from nothing when it's put back: no jump either way. It
+// comes after TRAA, so TRAA's history doesn't see the switch.
+const blurred = dof(smooth, scenePass.getViewZNode(), focus, focusRange, bokeh);
+let blurring = false;
+function blurIfNeeded() {
+  const k = settings.blur > 0 ? bokeh.value / settings.blur : 0; // how far the bokeh has eased in
+  focusRange.value = 3 / Math.max(k, 0.002);
+  if (k > 0.002 === blurring) return;
+  blurring = !blurring;
+  pipeline.outputNode = blurring ? blurred : smooth;
+  pipeline.needsUpdate = true;
+}
+pipeline.outputNode = smooth;
 function applyAO() {
   scenePass.contextNode = settings.ao ? aoContext : null;
   pipeline.needsUpdate = true;
@@ -838,7 +1027,7 @@ const size = new THREE.Vector2();
 function resize() {
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
-  fit();
+  arrange();
   select(selected);
   renderer.setSize(innerWidth, innerHeight);
 }
@@ -856,6 +1045,62 @@ floorPlane.receiveShadow = true;
 grid.add(floorPlane);
 grid.visible = false;
 scene.add(grid);
+// Before the loop starts: each mech's shaders (the slow part on a phone), a mech at a time
+// so the status can count them off, and then the relief maps if they're not in yet.
+// compileAsync builds the shaders in short slices between frames and lets the GPU compile
+// the pipelines in the background (createRenderPipelineAsync, or KHR_parallel_shader_compile
+// on WebGL), so the page keeps breathing. Both passes are compiled as they'll render: the normal prepass and the lit pass.
+// Then one draw with that mech alone picks up what compileAsync can't reach (its shadow map,
+// and the first time round the post-processing), so even that comes a piece at a time.
+{
+  const shown = [...pivots.values()].filter((p) => p.visible);
+  for (const [i, pivot] of shown.entries()) {
+    status(`Preparing shaders: ${i + 1} of ${shown.length}`, 0.55 + 0.35 * i / shown.length);
+    for (const p of shown) p.visible = p === pivot;
+    await prepass.compileAsync(renderer);
+    await scenePass.compileAsync(renderer);
+    await nextPaint();
+    pipeline.render();
+  }
+  for (const p of shown) p.visible = true;
+  // and the depth of field's passes, drawn once now so the first click doesn't stall on them
+  pipeline.outputNode = blurred;
+  pipeline.needsUpdate = true;
+  pipeline.render();
+  pipeline.outputNode = smooth;
+  pipeline.needsUpdate = true;
+  if (reliefs.size) { // none with ?relief=bump
+    reliefWait = true;
+    status('Loading surface detail', 0.9);
+    await reliefsReady;
+  }
+  status('Almost there', 0.98);
+  await nextPaint();
+}
+// Each sun's shadow map draws only its own mech, and the mechs mostly stand still, so a map
+// is redrawn only when its mech (where it is, how it's turned, its pose) or its sun has moved
+// since the map was last drawn. The six maps were about a quarter of each frame's work for
+// the CPU, which is what holds a phone back here.
+const shadowPoses = new Map<string, Float64Array>();
+function shadowsIfMoved() {
+  for (const at of ats) {
+    const pivot = pivots.get(at.id)!, sun = sunFor(at.id);
+    if (!pivot.visible || !sun.castShadow) continue;
+    let last = shadowPoses.get(at.id);
+    if (!last) shadowPoses.set(at.id, last = new Float64Array(9 + 10 * at.bones.size).fill(NaN));
+    let i = 0, moved = false;
+    const take = (v: number) => { if (!(Math.abs(v - last[i]) < 1e-5)) { last[i] = v; moved = true; } i++; };
+    take(pivot.position.x); take(pivot.position.y); take(pivot.position.z);
+    take(pivot.rotation.x); take(pivot.rotation.y); take(pivot.rotation.z);
+    take(sun.position.x - sun.target.position.x); take(sun.position.y - sun.target.position.y); take(sun.position.z - sun.target.position.z);
+    for (const b of at.bones.values()) {
+      take(b.quaternion.x); take(b.quaternion.y); take(b.quaternion.z); take(b.quaternion.w);
+      take(b.position.x); take(b.position.y); take(b.position.z);
+      take(b.scale.x); take(b.scale.y); take(b.scale.z);
+    }
+    if (moved) sun.shadow.needsUpdate = true;
+  }
+}
 const clock = new THREE.Clock();
 let frames = 0;
 renderer.setAnimationLoop(() => {
@@ -877,6 +1122,7 @@ renderer.setAnimationLoop(() => {
     grid.position.set(pivot.position.x, pivot.position.y + pivot.userData.box.min.y, pivot.position.z);
   } else grid.visible = false;
   label();
+  shadowsIfMoved();
   pipeline.render();
   if (selected) drawSwatch();
   if (++frames === 2) {

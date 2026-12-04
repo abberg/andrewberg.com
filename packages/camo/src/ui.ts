@@ -55,13 +55,14 @@ const css = `
 .bar button { display: none; align-items: center; gap: 8px; padding: 6px 12px; cursor: pointer;
   font: 700 13px/1 'Barlow', 'Helvetica Neue', sans-serif; text-transform: uppercase; letter-spacing: 0.08em; color: #1b1b19;
   background: #efece3; border: 2px solid #1b1b19; border-radius: 3px; box-shadow: 2px 2px 0 #1b1b19; }
-.bar.nav { left: calc(50% + 148px); } /* under the selected mech, which sits right of the pane */
+.bar.nav { left: var(--nav-x, 50%); } /* under the selected mech */
 .bar.nav button { display: flex; }
 .bar button:hover { background: #fff; }
 .bar button:active { transform: translate(2px, 2px); box-shadow: none; }
 .bar button:focus { outline: none; }
 .bar button:focus-visible { outline: 2px solid #1b1b19; outline-offset: 2px; }
 .bar svg { width: 14px; height: 10px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: square; }
+.bar svg.grid { fill: currentColor; stroke: none; } /* ALL: the grid of six it goes back to */
 .tag { position: fixed; left: 0; top: 0; z-index: 5; pointer-events: none; color: #1b1b19; white-space: nowrap;
   display: grid; justify-items: center; transition: opacity 0.3s; will-change: transform; transform-origin: 0 0; }
 .tag .lines { display: contents; }
@@ -80,8 +81,61 @@ const css = `
 .tag.big .kana { order: 0; margin: 0; writing-mode: vertical-rl; font-size: clamp(18px, 2vw, 30px); line-height: 1; letter-spacing: 0.12em;
   padding: 0 10px 0 0; border-right: 2px solid #1b1b19; }
 .tag.gone { opacity: 0; }
+/* Upright phones: the pane is a sheet along the bottom, folded to its title until opened, with
+   PREV, ALL and NEXT riding on top of it and the mech's label across the top of the screen. */
+.pane .more, .bar .back, .bar.nav .back { display: none; }
+body.phone .pane { top: auto; left: 0; right: 0; bottom: 0; width: auto; padding: 0 16px calc(16px + env(safe-area-inset-bottom));
+  max-height: calc(var(--peek, 56px) + env(safe-area-inset-bottom)); overflow: hidden; overscroll-behavior: contain; touch-action: pan-y;
+  border-width: 2px 0 0; box-shadow: 0 -2px 0 rgba(27, 27, 25, 0.12);
+  display: grid; grid-template-columns: 1fr 92px; column-gap: 14px; align-content: start;
+  transform: translateY(16px); transition: opacity 0.25s ease, transform 0.25s ease, max-height 0.3s ease; }
+body.phone .pane.shown { transform: none; }
+body.phone .pane.open { max-height: 58dvh; overflow-y: auto; }
+:is(body.phone, body.squat) .pane > * { grid-column: 1 / -1; }
+:is(body.phone, body.squat) .pane .head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 12px; height: 54px;
+  margin: 0 -16px 0; padding: 0 16px; background: var(--paper); box-shadow: 0 -4px 0 var(--paper); cursor: pointer; touch-action: none; }
+:is(body.phone, body.squat) .pane h2 { flex: 1; min-width: 0; padding: 0; border: 0; font-size: 26px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+:is(body.phone, body.squat) .pane .more { display: flex; align-items: center; gap: 8px; flex: none; padding: 7px 10px; box-shadow: none; border-radius: 3px;
+  color: var(--ink); background: none; font-size: 12px; }
+:is(body.phone, body.squat) .pane .more svg { width: 12px; height: 8px; fill: none; stroke: currentColor; stroke-width: 2; transition: transform 0.3s ease; }
+:is(body.phone, body.squat) .pane.open .more svg { transform: rotate(180deg); }
+:is(body.phone, body.squat) .pane.open .head { background: linear-gradient(var(--ink), var(--ink)) 16px 100% / calc(100% - 32px) 2px no-repeat var(--paper); }
+:is(body.phone, body.squat) .pane .about { grid-column: 1; margin: 12px 0 14px; }
+:is(body.phone, body.squat) .pane .swatch { grid-column: 2; margin: 12px 0 14px; }
+:is(body.phone, body.squat) .pane label { margin-bottom: 14px; }
+body.phone .bar.nav { left: 12px; right: 12px; bottom: calc(var(--sheet, 56px) + 12px); transform: none; justify-content: space-between; transition: bottom 0.3s ease; }
+:is(body.phone, body.squat, body.tight) .bar.nav .hint { display: none; }
+:is(body.phone, body.squat, body.tight) .bar.nav .back { display: flex; }
+:is(body.phone, body.squat) .bar.nav button { min-height: 40px; padding: 0 14px; }
+/* Phones on their side: the pane is a sheet down the right, folded to a strip with its title
+   running down it until opened; the label goes top left, PREV, ALL and NEXT stack under it,
+   and the mech is framed between them and the sheet. */
+body.squat .pane { top: 0; bottom: 0; left: auto; right: 0; max-height: none; width: calc(52px + env(safe-area-inset-right));
+  padding: 0 calc(16px + env(safe-area-inset-right)) 16px 16px; overflow: hidden; overscroll-behavior: contain; touch-action: pan-y;
+  border-width: 0 0 0 2px; box-shadow: -2px 0 0 rgba(27, 27, 25, 0.12);
+  display: grid; grid-template-columns: 1fr 80px; column-gap: 12px; align-content: start;
+  transform: translateX(16px); transition: opacity 0.25s ease, transform 0.25s ease, width 0.3s ease; }
+body.squat .pane.shown { transform: none; }
+body.squat .pane.open { width: calc(min(42vw, 340px) + env(safe-area-inset-right)); overflow-y: auto; }
+body.squat .pane .head { margin-right: calc(-16px - env(safe-area-inset-right)); padding-right: calc(16px + env(safe-area-inset-right)); }
+body.squat .pane h2 { font-size: 24px; }
+body.squat .pane .more { font-size: 0; gap: 0; padding: 8px; }
+body.squat .pane .more svg { transform: rotate(-90deg); }
+body.squat .pane.open .more svg { transform: rotate(90deg); }
+body.squat .pane:not(.open) { grid-template-columns: 100%; }
+body.squat .pane:not(.open) .head { flex-direction: column; justify-content: flex-start; height: 100dvh; padding-top: 12px; padding-bottom: 16px; box-sizing: border-box; }
+body.squat .pane:not(.open) .more { order: -1; }
+body.squat .pane:not(.open) h2 { flex: 1; min-height: 0; writing-mode: vertical-rl; }
+body.squat .bar.nav { left: calc(16px + env(safe-area-inset-left)); right: auto; bottom: 12px; transform: none; flex-direction: column; gap: 8px; width: 104px; }
+body.squat .bar.nav button { justify-content: center; min-height: 36px; }
+body.phone .tag.big { display: grid; justify-items: start; row-gap: 7px; }
+body.phone .tag.big .lines { display: contents; }
+body.phone .tag.big .no { order: 1; }
+body.phone .tag.big .name { order: 2; width: auto; white-space: nowrap; font-size: 44px; }
+body.phone .tag.big .kana { order: 3; writing-mode: horizontal-tb; font-size: 14px; letter-spacing: 0.1em; padding: 0; border: 0; }
+body.phone .tag.big .aka { order: 4; }
 body[data-thumbnail] .pane, body[data-thumbnail] .bar, body[data-thumbnail] .tag { display: none !important; }
-@media (prefers-reduced-motion: reduce) { .pane { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .pane, body.phone .pane, body.squat .pane, body.phone .bar.nav { transition: none; } }
 `;
 document.head.append(Object.assign(document.createElement('style'), { textContent: css }));
 
@@ -115,9 +169,33 @@ export class Pane {
     this.swatch.width = this.swatch.height = 256;
     this.swatch.setAttribute('role', 'img');
     this.swatch.setAttribute('aria-label', `${title} swatch`);
-    this.domElement.append(h, p, this.swatch);
+    // The title's row: just the title on a desktop; on an upright phone, where the pane is a
+    // sheet, also the handle that opens and folds it (a tap, or a swipe up or down, or across on its side).
+    const head = document.createElement('div');
+    head.className = 'head';
+    const more = document.createElement('button');
+    more.className = 'more';
+    more.innerHTML = 'Pattern<svg viewBox="0 0 12 8" aria-hidden="true"><path d="M1 7l5-5 5 5"/></svg>';
+    more.setAttribute('aria-label', `${title} settings`);
+    head.append(h, more);
+    let x0 = 0, y0 = 0;
+    head.addEventListener('pointerdown', (e) => { x0 = e.clientX; y0 = e.clientY; });
+    head.addEventListener('pointerup', (e) => {
+      const dx = e.clientX - x0, dy = e.clientY - y0, d = Math.abs(dx) > Math.abs(dy) ? dx : dy; // up or left opens it
+      this.onFold?.(Math.abs(d) > 20 ? d < 0 : !this.domElement.classList.contains('open'));
+    });
+    more.addEventListener('click', (e) => { if (!e.detail) this.onFold?.(!this.domElement.classList.contains('open')); }); // from the keyboard
+    this.domElement.append(head, p, this.swatch);
     document.body.append(this.domElement);
   }
+  /** Asks for the sheet to be opened (true) or folded; whoever owns the panes decides. */
+  onFold?: (open: boolean) => void;
+  fold(open: boolean) {
+    this.domElement.classList.toggle('open', open);
+    if (!open) this.domElement.scrollTop = 0;
+    this.more().setAttribute('aria-expanded', String(open));
+  }
+  private more() { return this.domElement.querySelector<HTMLElement>('.more')!; }
 
   show(on = true) {
     this.domElement.classList.toggle('shown', on);
@@ -195,7 +273,7 @@ export class Pane {
 }
 
 /** The bar along the bottom: a line of help, and PREV and NEXT on either side while `nav` is on. */
-export function hint(prev: () => void, next: () => void) {
+export function hint(prev: () => void, next: () => void, back: () => void) {
   const bar = document.createElement('div');
   bar.className = 'bar';
   const el = document.createElement('div');
@@ -212,6 +290,7 @@ export function hint(prev: () => void, next: () => void) {
   bar.append(
     button(`${arrow('M13 5H2M5 1L1 5l4 4')}Prev`, 'Previous mech', prev),
     el,
+    Object.assign(button(`<svg class="grid" viewBox="0 0 14 10" aria-hidden="true"><path d="M0 0h3.4v3.4H0zM5.3 0h3.4v3.4H5.3zM10.6 0H14v3.4h-3.4zM0 6.6h3.4V10H0zM5.3 6.6h3.4V10H5.3zM10.6 6.6H14V10h-3.4z"/></svg>All`, 'Back to all the mechs', back), { className: 'back' }),
     button(`Next${arrow('M1 5h11M9 1l4 4-4 4')}`, 'Next mech', next),
   );
   document.body.append(bar);
