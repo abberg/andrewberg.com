@@ -542,6 +542,7 @@ function settle(dt: number) {
   for (const id of falling) floor(id);
   if (selected) focus.value = camera.position.z - pivots.get(selected)!.position.z;
   bokeh.value += ((selected ? settings.blur : 0) - bokeh.value) * ease;
+  blurIfNeeded();
   haze.value += ((selected ? settings.fog : 0) - haze.value) * ease;
   light();
 }
@@ -838,13 +839,29 @@ const aoContext = builtinAOContext(occlusion.getTextureNode().sample(screenUV).r
 const pipeline = new THREE.RenderPipeline(renderer);
 // Then depth of field, focused on the selected mech, so the ones behind it go soft. With
 // nothing selected the bokeh eases to nothing and the grid is sharp.
-const focus = uniform(20), bokeh = uniform(0);
+const focus = uniform(20), bokeh = uniform(0), focusRange = uniform(3);
 // And haze: past the selected mech, everything fades toward the backdrop's gradient.
 const haze = uniform(0);
 const far = smoothstep(focus.add(2), focus.add(8), scenePass.getViewZNode().negate());
 const hazed = mix(lit.rgb, gradient, far.mul(haze));
 const smooth = traa(vec4(hazed, lit.a), scenePass.getTextureNode('depth'), scenePass.getTextureNode('velocity'), camera);
-pipeline.outputNode = dof(smooth, scenePass.getViewZNode(), focus, uniform(3), bokeh);
+// three's depth of field blends in a half-resolution copy wherever a mech is away from the
+// focus, even with no bokeh, which left the whole grid at half resolution. So with nothing
+// selected it's left out altogether (fewer passes, too). As the bokeh eases in or out, the
+// distance it takes to go out of focus widens toward infinity, so the blur fades to nothing
+// before it's dropped and grows from nothing when it's put back: no jump either way. It
+// comes after TRAA, so TRAA's history doesn't see the switch.
+const blurred = dof(smooth, scenePass.getViewZNode(), focus, focusRange, bokeh);
+let blurring = false;
+function blurIfNeeded() {
+  const k = settings.blur > 0 ? bokeh.value / settings.blur : 0; // how far the bokeh has eased in
+  focusRange.value = 3 / Math.max(k, 0.002);
+  if (k > 0.002 === blurring) return;
+  blurring = !blurring;
+  pipeline.outputNode = blurring ? blurred : smooth;
+  pipeline.needsUpdate = true;
+}
+pipeline.outputNode = smooth;
 function applyAO() {
   scenePass.contextNode = settings.ao ? aoContext : null;
   pipeline.needsUpdate = true;
@@ -909,6 +926,12 @@ scene.add(grid);
     pipeline.render();
   }
   for (const p of shown) p.visible = true;
+  // and the depth of field's passes, drawn once now so the first click doesn't stall on them
+  pipeline.outputNode = blurred;
+  pipeline.needsUpdate = true;
+  pipeline.render();
+  pipeline.outputNode = smooth;
+  pipeline.needsUpdate = true;
   if (reliefs.size) { // none with ?relief=bump
     reliefWait = true;
     status('Loading surface detail', 0.9);
