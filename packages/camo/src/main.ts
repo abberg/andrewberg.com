@@ -415,7 +415,17 @@ function frame(id: string) {
       const safe = Math.max(0, parseFloat(getComputedStyle(pane).paddingRight) - 16);
       sheet = (sheetOpen ? Math.min(0.42 * W, 340) : 52) + safe;
     }
-    return { left: bar.left + Math.max(bar.width, tagW) + 16, right: W - sheet - 16, top: 20, bottom: H - 20 }; // clear of the edges: its near parts look bigger than its bounds
+    // Folded, the mech stands in the middle of the screen, as wide as it
+    // can be there without reaching the label and buttons; opened, in the middle of the room
+    // the sheet leaves. A little above the middle, and clear of the edges: its near parts look
+    // bigger than its bounds.
+    let left = bar.left + Math.max(bar.width, tagW) + 16, right = W - sheet - 16;
+    if (!sheetOpen) {
+      const mid = W / 2, half = Math.min(mid - left, right - mid);
+      left = mid - half;
+      right = mid + half;
+    }
+    return { left, right, top: 12, bottom: H - 34 };
   }
   // with the sheet open, the label makes way so the mech stays big enough to see the pattern change
   const top = el && !sheetOpen ? 16 + el.offsetHeight * tagFit(el) + 14 : 16;
