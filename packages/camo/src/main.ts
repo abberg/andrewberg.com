@@ -20,6 +20,20 @@ const params = new URLSearchParams(location.search);
 const thumbnail = params.has('thumbnail');
 if (thumbnail) document.body.dataset.thumbnail = '';
 
+// The loading screen says what it's doing and how far along it is: on a phone the models
+// take a while to come down and the shaders a while to build, with the page frozen meanwhile.
+const loadingScreen = document.getElementById('loading')!;
+const t0 = performance.now();
+function status(text: string, share: number) {
+  document.getElementById('status')!.textContent = text;
+  loadingScreen.querySelector('i')!.style.transform = `scaleX(${share})`;
+  loadingScreen.setAttribute('aria-valuenow', String(Math.round(share * 100)));
+  if (import.meta.env.DEV) console.log(`${((performance.now() - t0) / 1000).toFixed(2)}s`, text);
+}
+/** Lets the browser paint the status before the next long step. */
+const nextPaint = () => new Promise((done) => requestAnimationFrame(() => setTimeout(done)));
+status('Starting up', 0.02);
+
 const renderer = new THREE.WebGPURenderer({ antialias: false }) // TRAA smooths the edges;
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.setSize(innerWidth, innerHeight);
@@ -226,7 +240,8 @@ if (thumbnail) rd.run(6000);
 // upscale of it. Two sets: DeepBump's guess at the surface (scripts/deepbump-normals.mjs),
 // and one from the linework only, panel lines and vents cut in (scripts/normals.mjs).
 const reliefs = new Map<string, THREE.Texture>();
-const reliefLoader = new THREE.TextureLoader();
+const reliefLoading = new THREE.LoadingManager();
+const reliefLoader = new THREE.TextureLoader(reliefLoading);
 function reliefFor(id: string, source: THREE.MeshStandardMaterial) {
   const set = 'normals-deepbump';
   const url = new URL(`${set}/${id}/${source.name}.webp`, BASE).href;
@@ -296,7 +311,21 @@ SLOTS.forEach(({ key }, i) => {
 // Only the six mechs on show are loaded. The tuning panel (?gui) can swap any model in, so
 // with it open they all are.
 const tuning = params.has('gui') && !thumbnail;
-const ats: AT[] = await Promise.all((tuning ? ids : SLOTS.map(({ key }) => settings[key])).map(loadAT));
+const wanted = tuning ? ids : SLOTS.map(({ key }) => settings[key]);
+// Bytes so far over the expected total: a model's size is known once its download starts.
+const got = new Map<string, number>(), sizes = new Map<string, number>();
+let loaded = 0;
+const download = () => {
+  const total = [...sizes.values()].reduce((a, b) => a + b, 0) / sizes.size * wanted.length || 1;
+  const share = Math.min([...got.values()].reduce((a, b) => a + b, 0) / total, 1);
+  status(`Loading mechs: ${loaded} of ${wanted.length}`, 0.05 + 0.5 * share);
+};
+download();
+const ats: AT[] = await Promise.all(wanted.map((id) => loadAT(id, (bytes, size) => {
+  got.set(id, bytes);
+  if (size) sizes.set(id, size);
+  download();
+}).then((at) => { loaded++; download(); return at; })));
 const clipOf: Record<string, string> = {};
 // Each mech hangs from a pivot at the middle of its posed body, so it turns on the spot.
 const pivots = new Map<string, THREE.Group>();
@@ -654,6 +683,8 @@ async function tumble(id: string) {
 
 const COLUMNS = 3;
 type SlotKey = (typeof SLOTS)[number]['key'];
+reliefLoading.onProgress = (_url, done, total) => status(`Loading surface detail: ${done} of ${total}`, 0.55 + 0.15 * done / total);
+const reliefsReady = new Promise<void>((done) => { reliefLoading.onLoad = done; });
 place();
 
 // A line on each pattern, under its name in the pane.
@@ -856,6 +887,28 @@ floorPlane.receiveShadow = true;
 grid.add(floorPlane);
 grid.visible = false;
 scene.add(grid);
+// Before the loop starts: the textures, then each mech's shaders (the slow part on a phone),
+// a mech at a time so the status can count them off. compileAsync builds them in short
+// slices between frames and lets the GPU compile the pipelines in the background
+// (createRenderPipelineAsync, or KHR_parallel_shader_compile on WebGL), so the page keeps
+// breathing. Both passes are compiled as they'll render: the normal prepass and the lit pass.
+// Then one draw with that mech alone picks up what compileAsync can't reach (its shadow map,
+// and the first time round the post-processing), so even that comes a piece at a time.
+if (reliefs.size) await reliefsReady; // none with ?relief=bump
+{
+  const shown = [...pivots.values()].filter((p) => p.visible);
+  for (const [i, pivot] of shown.entries()) {
+    status(`Preparing shaders: ${i + 1} of ${shown.length}`, 0.7 + 0.28 * i / shown.length);
+    for (const p of shown) p.visible = p === pivot;
+    await prepass.compileAsync(renderer);
+    await scenePass.compileAsync(renderer);
+    await nextPaint();
+    pipeline.render();
+  }
+  for (const p of shown) p.visible = true;
+  status('Almost there', 0.98);
+  await nextPaint();
+}
 const clock = new THREE.Clock();
 let frames = 0;
 renderer.setAnimationLoop(() => {

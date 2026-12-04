@@ -41,10 +41,10 @@ function turnOut(g: THREE.BufferGeometry) {
 
 export type AT = Awaited<ReturnType<typeof loadAT>>;
 
-export async function loadAT(id: string) {
+export async function loadAT(id: string, onProgress?: (loaded: number, total: number) => void) {
   const info = (await loadManifest()).models[id];
   if (!info) throw new Error(`Unknown AT "${id}"`);
-  const gltf = await loader.loadAsync(new URL(info.file, BASE).href);
+  const gltf = await loader.loadAsync(new URL(info.file, BASE).href, onProgress && ((e) => onProgress(e.loaded, e.total)));
   const scene = gltf.scene;
   const bones = new Map<string, THREE.Bone>();
   const rest = new Map<THREE.Bone, Rest>();
