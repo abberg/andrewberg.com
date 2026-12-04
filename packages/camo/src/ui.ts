@@ -62,6 +62,7 @@ const css = `
 .bar button:focus { outline: none; }
 .bar button:focus-visible { outline: 2px solid #1b1b19; outline-offset: 2px; }
 .bar svg { width: 14px; height: 10px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: square; }
+.bar svg.grid { fill: currentColor; stroke: none; } /* ALL: the grid of six it goes back to */
 .tag { position: fixed; left: 0; top: 0; z-index: 5; pointer-events: none; color: #1b1b19; white-space: nowrap;
   display: grid; justify-items: center; transition: opacity 0.3s; will-change: transform; transform-origin: 0 0; }
 .tag .lines { display: contents; }
@@ -268,7 +269,7 @@ export function hint(prev: () => void, next: () => void, back: () => void) {
   bar.append(
     button(`${arrow('M13 5H2M5 1L1 5l4 4')}Prev`, 'Previous mech', prev),
     el,
-    Object.assign(button(`<svg viewBox="0 0 14 10" aria-hidden="true"><path d="M1 1h4v3H1zM9 1h4v3H9zM1 6h4v3H1zM9 6h4v3H9z"/></svg>All`, 'Back to all the mechs', back), { className: 'back' }),
+    Object.assign(button(`<svg class="grid" viewBox="0 0 14 10" aria-hidden="true"><path d="M0 0h3.4v3.4H0zM5.3 0h3.4v3.4H5.3zM10.6 0H14v3.4h-3.4zM0 6.6h3.4V10H0zM5.3 6.6h3.4V10H5.3zM10.6 6.6H14V10h-3.4z"/></svg>All`, 'Back to all the mechs', back), { className: 'back' }),
     button(`Next${arrow('M1 5h11M9 1l4 4-4 4')}`, 'Next mech', next),
   );
   document.body.append(bar);
