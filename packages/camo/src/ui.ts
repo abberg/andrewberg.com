@@ -91,22 +91,43 @@ body.phone .pane { top: auto; left: 0; right: 0; bottom: 0; width: auto; padding
   transform: translateY(16px); transition: opacity 0.25s ease, transform 0.25s ease, max-height 0.3s ease; }
 body.phone .pane.shown { transform: none; }
 body.phone .pane.open { max-height: 58dvh; overflow-y: auto; }
-body.phone .pane > * { grid-column: 1 / -1; }
-body.phone .pane .head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 12px; height: 54px;
+:is(body.phone, body.squat) .pane > * { grid-column: 1 / -1; }
+:is(body.phone, body.squat) .pane .head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 12px; height: 54px;
   margin: 0 -16px 0; padding: 0 16px; background: var(--paper); box-shadow: 0 -4px 0 var(--paper); cursor: pointer; touch-action: none; }
-body.phone .pane h2 { flex: 1; min-width: 0; padding: 0; border: 0; font-size: 26px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-body.phone .pane .more { display: flex; align-items: center; gap: 8px; flex: none; padding: 7px 10px; box-shadow: none; border-radius: 3px;
+:is(body.phone, body.squat) .pane h2 { flex: 1; min-width: 0; padding: 0; border: 0; font-size: 26px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+:is(body.phone, body.squat) .pane .more { display: flex; align-items: center; gap: 8px; flex: none; padding: 7px 10px; box-shadow: none; border-radius: 3px;
   color: var(--ink); background: none; font-size: 12px; }
-body.phone .pane .more svg { width: 12px; height: 8px; fill: none; stroke: currentColor; stroke-width: 2; transition: transform 0.3s ease; }
-body.phone .pane.open .more svg { transform: rotate(180deg); }
-body.phone .pane.open .head { background: linear-gradient(var(--ink), var(--ink)) 16px 100% / calc(100% - 32px) 2px no-repeat var(--paper); }
-body.phone .pane .about { grid-column: 1; margin: 12px 0 14px; }
-body.phone .pane .swatch { grid-column: 2; margin: 12px 0 14px; }
-body.phone .pane label { margin-bottom: 14px; }
+:is(body.phone, body.squat) .pane .more svg { width: 12px; height: 8px; fill: none; stroke: currentColor; stroke-width: 2; transition: transform 0.3s ease; }
+:is(body.phone, body.squat) .pane.open .more svg { transform: rotate(180deg); }
+:is(body.phone, body.squat) .pane.open .head { background: linear-gradient(var(--ink), var(--ink)) 16px 100% / calc(100% - 32px) 2px no-repeat var(--paper); }
+:is(body.phone, body.squat) .pane .about { grid-column: 1; margin: 12px 0 14px; }
+:is(body.phone, body.squat) .pane .swatch { grid-column: 2; margin: 12px 0 14px; }
+:is(body.phone, body.squat) .pane label { margin-bottom: 14px; }
 body.phone .bar.nav { left: 12px; right: 12px; bottom: calc(var(--sheet, 56px) + 12px); transform: none; justify-content: space-between; transition: bottom 0.3s ease; }
-body.phone .bar.nav .hint { display: none; }
-body.phone .bar.nav .back { display: flex; }
-body.phone .bar.nav button { min-height: 40px; padding: 0 14px; }
+:is(body.phone, body.squat) .bar.nav .hint { display: none; }
+:is(body.phone, body.squat) .bar.nav .back { display: flex; }
+:is(body.phone, body.squat) .bar.nav button { min-height: 40px; padding: 0 14px; }
+/* Phones on their side: the pane is a sheet down the right, folded to a strip with its title
+   running down it until opened; the label goes top left, PREV, ALL and NEXT stack under it,
+   and the mech is framed between them and the sheet. */
+body.squat .pane { top: 0; bottom: 0; left: auto; right: 0; max-height: none; width: calc(52px + env(safe-area-inset-right));
+  padding: 0 calc(16px + env(safe-area-inset-right)) 16px 16px; overflow: hidden; overscroll-behavior: contain; touch-action: pan-y;
+  border-width: 0 0 0 2px; box-shadow: -2px 0 0 rgba(27, 27, 25, 0.12);
+  display: grid; grid-template-columns: 1fr 80px; column-gap: 12px; align-content: start;
+  transform: translateX(16px); transition: opacity 0.25s ease, transform 0.25s ease, width 0.3s ease; }
+body.squat .pane.shown { transform: none; }
+body.squat .pane.open { width: calc(min(42vw, 340px) + env(safe-area-inset-right)); overflow-y: auto; }
+body.squat .pane .head { margin-right: calc(-16px - env(safe-area-inset-right)); padding-right: calc(16px + env(safe-area-inset-right)); }
+body.squat .pane h2 { font-size: 24px; }
+body.squat .pane .more { font-size: 0; gap: 0; padding: 8px; }
+body.squat .pane .more svg { transform: rotate(-90deg); }
+body.squat .pane.open .more svg { transform: rotate(90deg); }
+body.squat .pane:not(.open) { grid-template-columns: 100%; }
+body.squat .pane:not(.open) .head { flex-direction: column; justify-content: flex-start; height: 100dvh; padding-top: 12px; padding-bottom: 16px; box-sizing: border-box; }
+body.squat .pane:not(.open) .more { order: -1; }
+body.squat .pane:not(.open) h2 { flex: 1; min-height: 0; writing-mode: vertical-rl; }
+body.squat .bar.nav { left: calc(16px + env(safe-area-inset-left)); right: auto; bottom: 12px; transform: none; flex-direction: column; gap: 8px; width: 104px; }
+body.squat .bar.nav button { justify-content: center; min-height: 36px; }
 body.phone .tag.big { display: grid; justify-items: start; row-gap: 7px; }
 body.phone .tag.big .lines { display: contents; }
 body.phone .tag.big .no { order: 1; }
@@ -114,7 +135,7 @@ body.phone .tag.big .name { order: 2; width: auto; white-space: nowrap; font-siz
 body.phone .tag.big .kana { order: 3; writing-mode: horizontal-tb; font-size: 14px; letter-spacing: 0.1em; padding: 0; border: 0; }
 body.phone .tag.big .aka { order: 4; }
 body[data-thumbnail] .pane, body[data-thumbnail] .bar, body[data-thumbnail] .tag { display: none !important; }
-@media (prefers-reduced-motion: reduce) { .pane, body.phone .pane, body.phone .bar.nav { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .pane, body.phone .pane, body.squat .pane, body.phone .bar.nav { transition: none; } }
 `;
 document.head.append(Object.assign(document.createElement('style'), { textContent: css }));
 
@@ -149,7 +170,7 @@ export class Pane {
     this.swatch.setAttribute('role', 'img');
     this.swatch.setAttribute('aria-label', `${title} swatch`);
     // The title's row: just the title on a desktop; on an upright phone, where the pane is a
-    // sheet, also the handle that opens and folds it (a tap, or a swipe up or down).
+    // sheet, also the handle that opens and folds it (a tap, or a swipe up or down, or across on its side).
     const head = document.createElement('div');
     head.className = 'head';
     const more = document.createElement('button');
@@ -157,11 +178,11 @@ export class Pane {
     more.innerHTML = 'Pattern<svg viewBox="0 0 12 8" aria-hidden="true"><path d="M1 7l5-5 5 5"/></svg>';
     more.setAttribute('aria-label', `${title} settings`);
     head.append(h, more);
-    let y0 = 0;
-    head.addEventListener('pointerdown', (e) => { y0 = e.clientY; });
+    let x0 = 0, y0 = 0;
+    head.addEventListener('pointerdown', (e) => { x0 = e.clientX; y0 = e.clientY; });
     head.addEventListener('pointerup', (e) => {
-      const dy = e.clientY - y0;
-      this.onFold?.(Math.abs(dy) > 20 ? dy < 0 : !this.domElement.classList.contains('open'));
+      const dx = e.clientX - x0, dy = e.clientY - y0, d = Math.abs(dx) > Math.abs(dy) ? dx : dy; // up or left opens it
+      this.onFold?.(Math.abs(d) > 20 ? d < 0 : !this.domElement.classList.contains('open'));
     });
     more.addEventListener('click', (e) => { if (!e.detail) this.onFold?.(!this.domElement.classList.contains('open')); }); // from the keyboard
     this.domElement.append(head, p, this.swatch);
