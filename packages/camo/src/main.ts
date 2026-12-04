@@ -79,6 +79,7 @@ function sunFor(id: string) {
     sun.shadow.camera.layers.set(sun.userData.layer);
     sun.shadow.bias = -0.0004;
     sun.shadow.normalBias = 0.03;
+    sun.shadow.autoUpdate = false; // redrawn only when its mech moves: shadowsIfMoved()
     scene.add(sun, sun.target);
     suns.set(id, sun);
   }
@@ -916,6 +917,30 @@ scene.add(grid);
   status('Almost there', 0.98);
   await nextPaint();
 }
+// Each sun's shadow map draws only its own mech, and the mechs mostly stand still, so a map
+// is redrawn only when its mech (where it is, how it's turned, its pose) or its sun has moved
+// since the map was last drawn. The six maps were about a quarter of each frame's work for
+// the CPU, which is what holds a phone back here.
+const shadowPoses = new Map<string, Float64Array>();
+function shadowsIfMoved() {
+  for (const at of ats) {
+    const pivot = pivots.get(at.id)!, sun = sunFor(at.id);
+    if (!pivot.visible || !sun.castShadow) continue;
+    let last = shadowPoses.get(at.id);
+    if (!last) shadowPoses.set(at.id, last = new Float64Array(9 + 10 * at.bones.size).fill(NaN));
+    let i = 0, moved = false;
+    const take = (v: number) => { if (!(Math.abs(v - last[i]) < 1e-5)) { last[i] = v; moved = true; } i++; };
+    take(pivot.position.x); take(pivot.position.y); take(pivot.position.z);
+    take(pivot.rotation.x); take(pivot.rotation.y); take(pivot.rotation.z);
+    take(sun.position.x - sun.target.position.x); take(sun.position.y - sun.target.position.y); take(sun.position.z - sun.target.position.z);
+    for (const b of at.bones.values()) {
+      take(b.quaternion.x); take(b.quaternion.y); take(b.quaternion.z); take(b.quaternion.w);
+      take(b.position.x); take(b.position.y); take(b.position.z);
+      take(b.scale.x); take(b.scale.y); take(b.scale.z);
+    }
+    if (moved) sun.shadow.needsUpdate = true;
+  }
+}
 const clock = new THREE.Clock();
 let frames = 0;
 renderer.setAnimationLoop(() => {
@@ -937,6 +962,7 @@ renderer.setAnimationLoop(() => {
     grid.position.set(pivot.position.x, pivot.position.y + pivot.userData.box.min.y, pivot.position.z);
   } else grid.visible = false;
   label();
+  shadowsIfMoved();
   pipeline.render();
   if (selected) drawSwatch();
   if (++frames === 2) {
