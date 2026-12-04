@@ -23,6 +23,7 @@ const systemsHref = current === 'systems' ? '#systems' : '/#systems';
       // Apply a saved light/dark override before first paint. With nothing saved the page follows the system.
       try { const theme = localStorage.getItem('theme'); if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme; } catch {}
     </script>
+    <script is:inline defer src="https://cloud.umami.is/script.js" data-website-id="be3df51d-7ca9-434d-871f-c770156324b4" data-domains="andrewberg.com"></script>
     <title>{title}</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
