@@ -364,16 +364,12 @@ function place() {
     const at = ats.find((a) => a.id === settings[key])!;
     const pivot = pivots.get(at.id)!;
     pivot.visible = true;
-    // Rows of three, filled left to right, the whole grid centred.
-    const rows = Math.ceil(SLOTS.length / COLUMNS);
-    const col = i % COLUMNS, row = Math.floor(i / COLUMNS);
-    pivot.userData.home.set((col - (COLUMNS - 1) / 2) * 3.6, ((rows - 1) / 2 - row) * 5.4, 0);
-    pivot.position.copy(pivot.userData.home);
     pivot.rotation.y = 0;
     paint(at.scene, i, at.id);
-    sunFor(at.id).userData.centre.copy(pivot.position);
     if (key === 'merdcModel') merdc.setSites((at.scene.userData.sites ??= sampleSites(at.scene)));
   });
+  arrange();
+  for (const pivot of pivots.values()) pivot.position.copy(pivot.userData.home);
   select(null, true);
   light();
 }
@@ -426,6 +422,56 @@ const MECHA: Record<string, Mecha> = {
 const tags = new Map<string, HTMLElement>();
 if (!thumbnail) for (const id of pivots.keys()) if (MECHA[id]) tags.set(id, tag(MECHA[id]));
 const anchor = new THREE.Vector3();
+// Where the grid puts the mechs. On a desktop: rows of three, filled left to right, the whole
+// grid centred, framed by fit(). On a phone that leaves the mechs small and the labels, which
+// are sized in pixels, crowding them and the hint, so on a small screen the grid is laid out
+// in pixels instead: whichever of 2×3, 3×2 and 6×1 makes the mechs biggest in the window
+// (2×3 upright, 6×1 on its side), each row of mechs with its labels under it, the labels
+// scaled down to fit their column, and all of it clear of the hint at the bottom.
+const DESKTOP = { ...GRID };
+const layout = { tagScale: 1, labelY: -2.5 };
+function arrange() {
+  const shown = SLOTS.map(({ key }) => pivots.get(settings[key])!);
+  const W = innerWidth, H = innerHeight;
+  let cols = 3, rows = 2, pitchX = 3.6, pitchY = 5.4, top = (rows - 1) / 2 * pitchY; // metres
+  if (Math.min(W, H) >= 500 || thumbnail || !W || !H) {
+    Object.assign(GRID, DESKTOP);
+    layout.tagScale = 1;
+    layout.labelY = -2.5;
+    fit();
+  } else {
+    const tall = Math.max(...shown.map((p) => p.userData.height)); // metres
+    const wide = Math.max(...shown.map((p) => p.userData.box.max.x - p.userData.box.min.x)) + 0.3;
+    const small = [...tags.values()].filter((el) => !el.classList.contains('big'));
+    const tagW = Math.max(1, ...small.map((el) => el.offsetWidth)), tagH = Math.max(0, ...small.map((el) => el.offsetHeight));
+    const barTop = document.querySelector('.bar')?.getBoundingClientRect().top ?? H;
+    const TOP = 14, SIDE = 8, GAP = 6, ROW = 12, room = Math.min(barTop, H) - 12 - TOP; // px
+    let best = { scale: 0, cols: 3, rows: 2, k: 1 };
+    for (const [c, r] of [[2, 3], [3, 2], [6, 1]]) {
+      const colPx = (W - 2 * SIDE) / c;
+      const k = Math.min(1, (colPx - 6) / tagW);
+      const scale = Math.min(colPx / wide, ((room + ROW) / r - ROW - GAP - tagH * k) / tall); // px a metre
+      if (scale > best.scale) best = { scale, cols: c, rows: r, k };
+    }
+    ({ cols, rows } = best);
+    const px = best.scale, rowPx = tall * px + GAP + tagH * best.k + ROW;
+    // the camera at the distance where a metre at the grid is px pixels, looking at its middle
+    const tan = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+    camera.position.set(0, 0, H / (2 * tan * px));
+    camera.lookAt(0, 0, 0);
+    GRID.y = 0;
+    pitchX = (W - 2 * SIDE) / cols / px;
+    pitchY = rowPx / px;
+    const first = TOP + (room + ROW - rows * rowPx) / 2 + (tall * px) / 2; // px down to the first row's middle
+    top = (H / 2 - first) / px;
+    layout.tagScale = best.k;
+    layout.labelY = -tall / 2 - GAP / px;
+  }
+  shown.forEach((pivot, i) => {
+    const col = i % cols, row = Math.floor(i / cols);
+    pivot.userData.home.set((col - (cols - 1) / 2) * pitchX, top - row * pitchY, 0);
+  });
+}
 function label() {
   for (const [id, el] of tags) {
     const pivot = pivots.get(id)!;
@@ -434,11 +480,11 @@ function label() {
     el.classList.toggle('gone', !pivot.visible || (!!selected && !big));
     // Grid: centred under the feet. Selected: beside the shoulder, to the right.
     const h = pivot.userData.height / 2, w = pivot.userData.box.max.x;
-    anchor.set(big ? w + 0.4 : 0, big ? h * 0.7 : -2.5, 0).add(pivot.position).project(camera); // the grid's labels line up along each row
+    anchor.set(big ? w + 0.4 : 0, big ? h * 0.7 : layout.labelY, 0).add(pivot.position).project(camera); // the grid's labels line up along each row
     const x = (anchor.x + 1) / 2 * innerWidth, y = (1 - anchor.y) / 2 * innerHeight;
     // The big label shrinks to fit the room between the mech and the window's right edge.
     const fit = big ? Math.min(1, (innerWidth - x - 24) / el.offsetWidth) : 1;
-    el.style.transform = big ? `translate(${x}px, ${y}px) scale(${Math.max(fit, 0.3)})` : `translate(${x}px, ${y}px) translateX(-50%)`;
+    el.style.transform = big ? `translate(${x}px, ${y}px) scale(${Math.max(fit, 0.3)})` : `translate(${x}px, ${y}px) scale(${layout.tagScale}) translateX(-50%)`;
   }
 }
 
@@ -683,7 +729,6 @@ async function tumble(id: string) {
   at.scene.position.y = pivot.userData.rest;
 }
 
-const COLUMNS = 3;
 type SlotKey = (typeof SLOTS)[number]['key'];
 // The relief maps download while the shaders build (below), which needs only the textures,
 // not their pictures; the status counts them only if they're still coming once that's done.
@@ -691,6 +736,8 @@ let reliefWait = false;
 reliefLoading.onProgress = (_url, done, total) => { if (reliefWait) status(`Loading surface detail: ${done} of ${total}`, 0.9 + 0.08 * done / total); };
 const reliefsReady = new Promise<void>((done) => { reliefLoading.onLoad = done; });
 place();
+// The labels' size, which the phone layout goes by, changes once their fonts are in.
+document.fonts.ready.then(() => { arrange(); select(selected); });
 
 // A line on each pattern, under its name in the pane.
 const ABOUT: Record<string, string> = {
@@ -890,7 +937,7 @@ const size = new THREE.Vector2();
 function resize() {
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
-  fit();
+  arrange();
   select(selected);
   renderer.setSize(innerWidth, innerHeight);
 }
