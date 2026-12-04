@@ -62,4 +62,6 @@ Add `sketch.json`:
 
 Thumbnail settings are optional. Paths are relative to the sketch's deployed directory. By default capture waits for network idle, fonts, and two animation frames at 960 × 720. For asynchronous or animated work, expose a readiness selector and a stable capture state. The restored models use `?thumbnail=1` to freeze the camera and signal readiness after assets have loaded and the scene renders. The capture browser also seeds randomness. Broken pages, missing assets, and readiness timeouts fail the build instead of silently leaving stale thumbnails.
 
+Every page carries Umami Cloud analytics, counted only on andrewberg.com. Site pages get the tag from `Base.astro`. `scripts/prepare-site.mjs` adds it to each sketch's `dist/index.html` when the site is built, so a new sketch needs nothing of its own: don't paste the tag into its HTML. Its `index.html` must have a `</head>`, or the build fails. Thumbnail capture builds sketches without the tag.
+
 Each app must work on a direct visit to its deployed path. Client routers should use a hash router or emit static routes appropriate to the deployment.
