@@ -387,23 +387,54 @@ function step(by: number) {
   const slot = SLOTS.findIndex(({ key }) => settings[key] === selected);
   select(settings[SLOTS[(slot + by + SLOTS.length) % SLOTS.length].key]);
 }
-const bar = thumbnail ? null : hint(() => step(-1), () => step(1));
+const bar = thumbnail ? null : hint(() => step(-1), () => step(1), () => select(null));
+// An upright phone has no room for the pane beside the mech: there the pane is a sheet along
+// the bottom (folded to its title until opened), PREV, ALL and NEXT ride on top of it, the
+// label goes across the top, and the mech is framed in the room left between them.
+let phone = false, sheetOpen = false;
+/** The room, in pixels from the top, that an upright phone leaves the selected mech. */
+function frame(id: string) {
+  const H = innerHeight, slot = SLOTS.findIndex(({ key }) => settings[key] === id);
+  const el = tags.get(id), pane = details[slot]?.domElement;
+  el?.classList.add('big');
+  // with the sheet open, the label makes way so the mech stays big enough to see the pattern change
+  const top = el && !sheetOpen ? 16 + el.offsetHeight * Math.min(1, (innerWidth - 32) / el.offsetWidth) + 14 : 16;
+  let sheet = 0;
+  if (pane) {
+    const safe = Math.max(0, parseFloat(getComputedStyle(pane).paddingBottom) - 16);
+    sheet = sheetOpen ? Math.min(0.58 * H, pane.scrollHeight) : 56 + safe;
+  }
+  document.body.style.setProperty('--sheet', `${sheet}px`);
+  const nav = document.querySelector<HTMLElement>('.bar')?.offsetHeight ?? 0;
+  return { top, bottom: H - sheet - 12 - nav - 14 };
+}
 function select(id: string | null, now = false) {
   selected = id;
+  if (!id) sheetOpen = false;
   const slot = SLOTS.findIndex(({ key }) => settings[key] === id);
-  details.forEach((pane, i) => pane.show(i === slot));
+  details.forEach((pane, i) => { pane.show(i === slot); pane.fold(sheetOpen); });
   bar?.say(id ? 'Drag to turn · Esc to go back' : 'Click a mech to look closer');
   bar?.nav(!!id);
-  for (const [key, pivot] of pivots) {
+  // The selected mech first: on a phone it can go a long way back to fit above the open
+  // sheet, and the rest stay further back still, behind it.
+  let behind = -4;
+  for (const [key, pivot] of [...pivots].sort(([a]) => (a === id ? -1 : 1))) {
     const target = pivot.userData.target ??= new THREE.Vector3();
-    if (key === id) {
+    if (key === id && phone) {
+      // As big as fits the room between the label and the bar, turned any way round.
+      const tan = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+      const { top, bottom } = frame(id), box = pivot.userData.box;
+      const ppm = Math.min((bottom - top) / pivot.userData.height, (innerWidth - 24) / Math.max(box.max.x - box.min.x, box.max.z - box.min.z)); // px a metre
+      target.set(camera.position.x, camera.position.y - ((top + bottom) / 2 - innerHeight / 2) / ppm, camera.position.z - innerHeight / (2 * tan * ppm));
+      behind = Math.min(behind, target.z - 4);
+    } else if (key === id) {
       // Close enough that it fills most of the view's height.
       const tan = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
       const away = Math.max(pivot.userData.height / (0.82 * 2 * tan), 4 / (tan * camera.aspect));
       // Centred in the room the pattern pane leaves on the right.
       const pane = thumbnail ? 0 : 296; // px: the pane's width and margin
       target.set((pane / 2) * (2 * away * tan) / innerHeight, GRID.y, camera.position.z - away);
-    } else target.copy(pivot.userData.home).setZ(id ? -4 : 0);
+    } else target.copy(pivot.userData.home).setZ(id ? behind : 0);
     if (now) pivot.position.copy(target);
   }
   renderer.domElement.style.cursor = id ? 'grab' : '';
@@ -430,9 +461,12 @@ const anchor = new THREE.Vector3();
 // scaled down to fit their column, and all of it clear of the hint at the bottom.
 const DESKTOP = { ...GRID };
 const layout = { tagScale: 1, labelY: -2.5 };
+let hintHeight = 0;
 function arrange() {
   const shown = SLOTS.map(({ key }) => pivots.get(settings[key])!);
   const W = innerWidth, H = innerHeight;
+  phone = !thumbnail && W < H && W < 600;
+  document.body.classList.toggle('phone', phone);
   let cols = 3, rows = 2, pitchX = 3.6, pitchY = 5.4, top = (rows - 1) / 2 * pitchY; // metres
   if (Math.min(W, H) >= 500 || thumbnail || !W || !H) {
     Object.assign(GRID, DESKTOP);
@@ -444,7 +478,9 @@ function arrange() {
     const wide = Math.max(...shown.map((p) => p.userData.box.max.x - p.userData.box.min.x)) + 0.3;
     const small = [...tags.values()].filter((el) => !el.classList.contains('big'));
     const tagW = Math.max(1, ...small.map((el) => el.offsetWidth)), tagH = Math.max(0, ...small.map((el) => el.offsetHeight));
-    const barTop = document.querySelector('.bar')?.getBoundingClientRect().top ?? H;
+    const hintEl = document.querySelector<HTMLElement>('.hint');
+    if (hintEl?.offsetHeight) hintHeight = hintEl.getBoundingClientRect().height; // the bar as the grid shows it, even while a mech is selected
+    const barTop = H - 22 - hintHeight;
     const TOP = 14, SIDE = 8, GAP = 6, ROW = 12, room = Math.min(barTop, H) - 12 - TOP; // px
     let best = { scale: 0, cols: 3, rows: 2, k: 1 };
     for (const [c, r] of [[2, 3], [3, 2], [6, 1]]) {
@@ -477,14 +513,15 @@ function label() {
     const pivot = pivots.get(id)!;
     const big = id === selected;
     el.classList.toggle('big', big);
-    el.classList.toggle('gone', !pivot.visible || (!!selected && !big));
+    el.classList.toggle('gone', !pivot.visible || (!!selected && !big) || (big && phone && sheetOpen));
     // Grid: centred under the feet. Selected: beside the shoulder, to the right.
     const h = pivot.userData.height / 2, w = pivot.userData.box.max.x;
     anchor.set(big ? w + 0.4 : 0, big ? h * 0.7 : layout.labelY, 0).add(pivot.position).project(camera); // the grid's labels line up along each row
     const x = (anchor.x + 1) / 2 * innerWidth, y = (1 - anchor.y) / 2 * innerHeight;
     // The big label shrinks to fit the room between the mech and the window's right edge.
     const fit = big ? Math.min(1, (innerWidth - x - 24) / el.offsetWidth) : 1;
-    el.style.transform = big ? `translate(${x}px, ${y}px) scale(${Math.max(fit, 0.3)})` : `translate(${x}px, ${y}px) scale(${layout.tagScale}) translateX(-50%)`;
+    if (big && phone) el.style.transform = `translate(16px, 16px) scale(${Math.min(1, (innerWidth - 32) / el.offsetWidth)})`; // across the top
+    else el.style.transform = big ? `translate(${x}px, ${y}px) scale(${Math.max(fit, 0.3)})` : `translate(${x}px, ${y}px) scale(${layout.tagScale}) translateX(-50%)`;
   }
 }
 
@@ -761,6 +798,7 @@ if (gui) {
   // A pattern's pane sits on the left, out of the way of the mech in the middle.
   const detail = (slot: number, title: string) => {
     const pane = new Pane(title, ABOUT[title]);
+    pane.onFold = (open) => { if (!phone) return; sheetOpen = open; select(selected); };
     details[slot] = pane;
     return pane;
   };

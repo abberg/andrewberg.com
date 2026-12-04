@@ -80,8 +80,40 @@ const css = `
 .tag.big .kana { order: 0; margin: 0; writing-mode: vertical-rl; font-size: clamp(18px, 2vw, 30px); line-height: 1; letter-spacing: 0.12em;
   padding: 0 10px 0 0; border-right: 2px solid #1b1b19; }
 .tag.gone { opacity: 0; }
+/* Upright phones: the pane is a sheet along the bottom, folded to its title until opened, with
+   PREV, ALL and NEXT riding on top of it and the mech's label across the top of the screen. */
+.pane .more, .bar .back, .bar.nav .back { display: none; }
+body.phone .pane { top: auto; left: 0; right: 0; bottom: 0; width: auto; padding: 0 16px calc(16px + env(safe-area-inset-bottom));
+  max-height: calc(var(--peek, 56px) + env(safe-area-inset-bottom)); overflow: hidden; overscroll-behavior: contain; touch-action: pan-y;
+  border-width: 2px 0 0; box-shadow: 0 -2px 0 rgba(27, 27, 25, 0.12);
+  display: grid; grid-template-columns: 1fr 92px; column-gap: 14px; align-content: start;
+  transform: translateY(16px); transition: opacity 0.25s ease, transform 0.25s ease, max-height 0.3s ease; }
+body.phone .pane.shown { transform: none; }
+body.phone .pane.open { max-height: 58dvh; overflow-y: auto; }
+body.phone .pane > * { grid-column: 1 / -1; }
+body.phone .pane .head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 12px; height: 54px;
+  margin: 0 -16px 0; padding: 0 16px; background: var(--paper); box-shadow: 0 -4px 0 var(--paper); cursor: pointer; touch-action: none; }
+body.phone .pane h2 { flex: 1; min-width: 0; padding: 0; border: 0; font-size: 26px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+body.phone .pane .more { display: flex; align-items: center; gap: 8px; flex: none; padding: 7px 10px; box-shadow: none; border-radius: 3px;
+  color: var(--ink); background: none; font-size: 12px; }
+body.phone .pane .more svg { width: 12px; height: 8px; fill: none; stroke: currentColor; stroke-width: 2; transition: transform 0.3s ease; }
+body.phone .pane.open .more svg { transform: rotate(180deg); }
+body.phone .pane.open .head { background: linear-gradient(var(--ink), var(--ink)) 16px 100% / calc(100% - 32px) 2px no-repeat var(--paper); }
+body.phone .pane .about { grid-column: 1; margin: 12px 0 14px; }
+body.phone .pane .swatch { grid-column: 2; margin: 12px 0 14px; }
+body.phone .pane label { margin-bottom: 14px; }
+body.phone .bar.nav { left: 12px; right: 12px; bottom: calc(var(--sheet, 56px) + 12px); transform: none; justify-content: space-between; transition: bottom 0.3s ease; }
+body.phone .bar.nav .hint { display: none; }
+body.phone .bar.nav .back { display: flex; }
+body.phone .bar.nav button { min-height: 40px; padding: 0 14px; }
+body.phone .tag.big { display: grid; justify-items: start; row-gap: 7px; }
+body.phone .tag.big .lines { display: contents; }
+body.phone .tag.big .no { order: 1; }
+body.phone .tag.big .name { order: 2; width: auto; white-space: nowrap; font-size: 44px; }
+body.phone .tag.big .kana { order: 3; writing-mode: horizontal-tb; font-size: 14px; letter-spacing: 0.1em; padding: 0; border: 0; }
+body.phone .tag.big .aka { order: 4; }
 body[data-thumbnail] .pane, body[data-thumbnail] .bar, body[data-thumbnail] .tag { display: none !important; }
-@media (prefers-reduced-motion: reduce) { .pane { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .pane, body.phone .pane, body.phone .bar.nav { transition: none; } }
 `;
 document.head.append(Object.assign(document.createElement('style'), { textContent: css }));
 
@@ -115,9 +147,33 @@ export class Pane {
     this.swatch.width = this.swatch.height = 256;
     this.swatch.setAttribute('role', 'img');
     this.swatch.setAttribute('aria-label', `${title} swatch`);
-    this.domElement.append(h, p, this.swatch);
+    // The title's row: just the title on a desktop; on an upright phone, where the pane is a
+    // sheet, also the handle that opens and folds it (a tap, or a swipe up or down).
+    const head = document.createElement('div');
+    head.className = 'head';
+    const more = document.createElement('button');
+    more.className = 'more';
+    more.innerHTML = 'Pattern<svg viewBox="0 0 12 8" aria-hidden="true"><path d="M1 7l5-5 5 5"/></svg>';
+    more.setAttribute('aria-label', `${title} settings`);
+    head.append(h, more);
+    let y0 = 0;
+    head.addEventListener('pointerdown', (e) => { y0 = e.clientY; });
+    head.addEventListener('pointerup', (e) => {
+      const dy = e.clientY - y0;
+      this.onFold?.(Math.abs(dy) > 20 ? dy < 0 : !this.domElement.classList.contains('open'));
+    });
+    more.addEventListener('click', (e) => { if (!e.detail) this.onFold?.(!this.domElement.classList.contains('open')); }); // from the keyboard
+    this.domElement.append(head, p, this.swatch);
     document.body.append(this.domElement);
   }
+  /** Asks for the sheet to be opened (true) or folded; whoever owns the panes decides. */
+  onFold?: (open: boolean) => void;
+  fold(open: boolean) {
+    this.domElement.classList.toggle('open', open);
+    if (!open) this.domElement.scrollTop = 0;
+    this.more().setAttribute('aria-expanded', String(open));
+  }
+  private more() { return this.domElement.querySelector<HTMLElement>('.more')!; }
 
   show(on = true) {
     this.domElement.classList.toggle('shown', on);
@@ -195,7 +251,7 @@ export class Pane {
 }
 
 /** The bar along the bottom: a line of help, and PREV and NEXT on either side while `nav` is on. */
-export function hint(prev: () => void, next: () => void) {
+export function hint(prev: () => void, next: () => void, back: () => void) {
   const bar = document.createElement('div');
   bar.className = 'bar';
   const el = document.createElement('div');
@@ -212,6 +268,7 @@ export function hint(prev: () => void, next: () => void) {
   bar.append(
     button(`${arrow('M13 5H2M5 1L1 5l4 4')}Prev`, 'Previous mech', prev),
     el,
+    Object.assign(button(`<svg viewBox="0 0 14 10" aria-hidden="true"><path d="M1 1h4v3H1zM9 1h4v3H9zM1 6h4v3H1zM9 6h4v3H9z"/></svg>All`, 'Back to all the mechs', back), { className: 'back' }),
     button(`Next${arrow('M1 5h11M9 1l4 4-4 4')}`, 'Next mech', next),
   );
   document.body.append(bar);
