@@ -1,0 +1,10 @@
+{
+  "title": "A Pattern Language",
+  "description": "A house grown from a shape grammar of Christopher Alexander's patterns: wings, courts, roofs and gardens, step by step.",
+  "category": "Generative",
+  "order": 50,
+  "thumbnail": {
+    "path": "?thumbnail=1",
+    "readySelector": "html[data-thumbnail-ready=\"true\"]"
+  }
+}
