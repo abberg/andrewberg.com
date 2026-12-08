@@ -1,8 +1,8 @@
 import { access, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { sketches, root, sitePublic, buildSketch } from './lib.mjs';
-// Umami Cloud analytics, counted on andrewberg.com only. The site layout carries the same tag; the thumbnail capture builds sketches without it.
-const analytics = '<script defer src="https://cloud.umami.is/script.js" data-website-id="be3df51d-7ca9-434d-871f-c770156324b4" data-domains="andrewberg.com"></script>';
+// Umami Cloud analytics, counted on andrewberg.com and www.andrewberg.com only. The site layout carries the same tag; the thumbnail capture builds sketches without it.
+const analytics = '<script defer src="https://cloud.umami.is/script.js" data-website-id="be3df51d-7ca9-434d-871f-c770156324b4" data-domains="andrewberg.com,www.andrewberg.com"></script>';
 async function addAnalytics(id) {
   const file = resolve(sitePublic, 'sketches', id, 'index.html');
   const html = await readFile(file, 'utf8');
