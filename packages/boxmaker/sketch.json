@@ -1,0 +1,10 @@
+{
+  "title": "The Boxmaker",
+  "description": "After William Gibson's Count Zero: in an abandoned orbital core, drifting debris is gathered by robot arms and assembled into boxes.",
+  "category": "3D study",
+  "order": 51,
+  "thumbnail": {
+    "path": "?thumbnail=1",
+    "readySelector": "html[data-thumbnail-ready=\"true\"]"
+  }
+}
