@@ -20,6 +20,16 @@ import { SIZES } from './sizes';
 // across the geodesics into it, dozens of arms bristling from its thorax. Gripper arms pull pieces
 // out of the drifting swarm, tool arms work at the box, and two padded arms cradle the box itself.
 
+// Building shaders, three.js pauses after every little step for the browser to catch up: at once with
+// scheduler.yield, but without it (Safari) only on the next frame, which adds up to many seconds. A
+// message to ourselves comes back just as promptly.
+const tasks = ((globalThis as any).scheduler ??= {}) as { yield?: () => Promise<void> };
+if (!tasks.yield) {
+  const { port1, port2 } = new MessageChannel(), waiting: (() => void)[] = [];
+  port1.onmessage = () => waiting.shift()?.();
+  tasks.yield = () => new Promise((done) => { waiting.push(done); port2.postMessage(0); });
+}
+
 const params = new URLSearchParams(location.search);
 const thumbnail = params.has('thumbnail');
 if (thumbnail) document.body.dataset.thumbnail = '';
@@ -29,6 +39,7 @@ if (thumbnail) document.body.dataset.thumbnail = '';
 const loadingScreen = document.getElementById('loading')!;
 const t0 = performance.now();
 function status(text: string, share: number) {
+  if (loadingScreen.classList.contains('failed')) return; // index.html is showing what went wrong
   document.getElementById('status')!.textContent = text;
   loadingScreen.querySelector('i')!.style.transform = `scaleX(${share})`;
   loadingScreen.setAttribute('aria-valuenow', String(Math.round(share * 100)));
@@ -49,7 +60,16 @@ renderer.setSize(innerWidth, innerHeight);
 renderer.toneMapping = THREE.NeutralToneMapping;
 renderer.shadowMap.enabled = true;
 document.body.appendChild(renderer.domElement);
-await renderer.init();
+await renderer.init().catch((e) => {
+  (window as any).loadingFailed?.('This sketch needs WebGPU or WebGL 2, which this browser isn’t offering.', e.message);
+  throw e;
+});
+// The graphics can go away, most likely on a phone that's out of memory: say so rather than freeze.
+const lost = renderer.onDeviceLost;
+renderer.onDeviceLost = (info) => {
+  lost.call(renderer, info);
+  (window as any).loadingFailed?.('The graphics stopped working, probably for lack of memory.', info.message);
+};
 
 const scene = new THREE.Scene();
 // Black behind the dome and no fog: the grey fog was washing the far dome toward #d6d6d6, a
@@ -2082,11 +2102,47 @@ function settle() {
   }, 'copy').name('Copy camera');
 }
 
-// Build the scene's shaders before the first frame, so the loading screen covers it rather
-// than a frozen picture (the post-processing passes still build on the first render).
-status('Preparing shaders', 0.85);
+// Everything slow happens before the first frame, so the loading screen covers it rather than a frozen picture.
+{
+  // The textures first, a few at a time. Each picture is let go once the GPU has it, as the two
+  // together are more than a phone can hold, and on a phone's small screen half size is plenty.
+  const pictures = new Map<THREE.Texture['source'], Set<THREE.Texture>>(); // several textures can share one
+  scene.traverse((o) => {
+    for (const m of [(o as THREE.Mesh).material ?? []].flat()) for (const v of Object.values(m)) {
+      const t = v as THREE.Texture;
+      if (!t?.isTexture || !(t.image instanceof ImageBitmap)) continue;
+      if (!pictures.has(t.source)) pictures.set(t.source, new Set());
+      pictures.get(t.source)!.add(t);
+    }
+  });
+  const small = matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 600;
+  let n = 0, since = performance.now();
+  for (const [source, textures] of pictures) {
+    const full = source.data as ImageBitmap;
+    if (small && Math.max(full.width, full.height) > 256) {
+      source.data = await createImageBitmap(full, 0, 0, full.width, full.height, { resizeWidth: full.width >> 1, resizeHeight: full.height >> 1, resizeQuality: 'high', premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+      full.close();
+    }
+    for (const t of textures) renderer.initTexture(t);
+    (source.data as ImageBitmap).close();
+    n++;
+    if (performance.now() - since > 30) {
+      status(`Loading textures: ${n} of ${pictures.size}`, 0.84 + (0.05 * n) / pictures.size);
+      await nextPaint();
+      since = performance.now();
+    }
+  }
+}
+// Build the shaders before the first frame, for the pass that really draws the scene.
+status('Preparing shaders', 0.89);
 await nextPaint();
-await renderer.compileAsync(scene, camera);
+{
+  const compile = renderer.compileAsync;
+  renderer.compileAsync = (what, cam, target) => compile.call(renderer, what, cam, target, (e: ProgressEvent) =>
+    status(`Preparing shaders: ${e.loaded} of ${e.total}`, 0.89 + (0.08 * e.loaded) / e.total));
+  await scenePass.compileAsync(renderer);
+  renderer.compileAsync = compile;
+}
 status('Almost there', 0.97);
 await nextPaint();
 

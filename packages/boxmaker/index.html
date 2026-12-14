@@ -15,12 +15,43 @@
     #loading.done { opacity: 0; pointer-events: none; }
     #loading .box { display: grid; justify-items: center; gap: 14px; font: 500 13px/1.3 system-ui, sans-serif; color: #9fb2c4; letter-spacing: 0.02em; }
     #loading p { margin: 0; min-height: 1.3em; text-align: center; }
+    #loading #note { max-width: 300px; font-weight: 400; color: #8494a3; overflow-wrap: anywhere; }
+    #loading button { font: inherit; color: inherit; background: none; border: 1px solid #5a6875; border-radius: 4px; padding: 10px 18px; cursor: pointer; }
+    #loading.failed .meter, #loading.failed #tesseract { display: none; }
     #loading .meter { width: 160px; height: 2px; background: #3a4048; overflow: hidden; }
     #loading .meter i { display: block; height: 100%; background: #9fb2c4; transform: scaleX(0); transform-origin: 0 0; transition: transform 0.3s ease; }
   </style>
 </head>
 <body>
-<div id="loading" role="progressbar" aria-label="Loading" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="box"><div id="tesseract"></div><p id="status" aria-live="polite">Loading</p><div class="meter"><i></i></div></div></div>
+<div id="loading" role="progressbar" aria-label="Loading" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="box"><div id="tesseract"></div><p id="status" aria-live="polite">Loading</p><div class="meter"><i></i></div><p id="note" aria-live="polite"></p><button id="again" type="button" hidden>Try again</button></div></div>
+<script>
+// The loading screen never just sits there: it says so if something breaks, or if nothing has moved for a while.
+(function () {
+  var screen = document.getElementById('loading'), text = document.getElementById('status');
+  var note = document.getElementById('note'), again = document.getElementById('again');
+  var failed = false, moved = performance.now();
+  again.onclick = function () { location.reload(); };
+  window.loadingFailed = function (what, why) {
+    if (failed) return;
+    failed = true;
+    text.textContent = what || 'Something went wrong while loading.';
+    note.textContent = why ? String(why).slice(0, 200) : '';
+    again.hidden = false;
+    screen.classList.remove('done');
+    screen.classList.add('failed');
+  };
+  var broke = function (why) { if (!screen.classList.contains('done')) window.loadingFailed('', why && why.message || why); };
+  addEventListener('error', function (e) { if (e.error || /\.js|main\.ts/.test(e.filename || '')) broke(e.error || e.message); });
+  addEventListener('unhandledrejection', function (e) { broke(e.reason); });
+  new MutationObserver(function () { moved = performance.now(); if (!failed && note.textContent) { note.textContent = ''; again.hidden = true; } }).observe(text, { childList: true, characterData: true, subtree: true });
+  var watch = setInterval(function () {
+    if (failed || screen.classList.contains('done')) { clearInterval(watch); return; }
+    var quiet = performance.now() - moved;
+    if (quiet > 10000) note.textContent = quiet > 45000 ? 'This is taking much longer than it should.' : 'Still working. This can take a while on a phone.';
+    again.hidden = quiet <= 45000;
+  }, 1000);
+})();
+</script>
 <!--
   "Tesseract" loader by onemilliontools.com
   https://loading.onemilliontools.com/loaders/tesseract
