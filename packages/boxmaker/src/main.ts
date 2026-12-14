@@ -10,7 +10,8 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { Arm, closestOnSegments } from './arm';
 import { DESIGNS, backdrop, type Design } from './backdrop';
-import { DT, Field, Kin, Obstacles, Planner, Track, hits, segSeg2, stats, type Goal, type Plan, type World } from './plan';
+import { DT, Field, Kin, OB, Obstacles, Planner, Track, hits, segSeg2, stats, type Goal, type Plan, type World } from './plan';
+import { OPEN, SLACK, handTurn, reaches, releaseAt, restsAt, shapeOfPiece, shallow, spot, taken, toolPast, type Grasp, type Inside, type Room, type Shape } from './grasp';
 import { makeTool, type Tool, type ToolKind } from './tools';
 import * as P from './physics';
 import { Glove } from './glove';
@@ -616,7 +617,16 @@ const paperFor = (d: Design) => {
   return papers.get(d)!;
 };
 const backing = new THREE.MeshStandardNodeMaterial({ map: paperFor(back.design), roughness: 0.95, metalness: 0 });
-type Slot = { local: THREE.Vector3; item: Item | null; claimed: boolean };
+// local: where the piece in it is (or will be); spot: the middle of the slot itself.
+type Slot = { local: THREE.Vector3; spot: THREE.Vector3; item: Item | null; claimed: Item | null };
+const ROOM: Room = {
+  compartments: [
+    { x0: -BW / 2 + T, x1: BW / 6 - T * 0.4, y0: -BH / 2 + T, y1: BH / 2 - T },
+    { x0: BW / 6 + T * 0.4, x1: BW / 2 - T, y0: -BH / 2 + T, y1: BH / 2 - T },
+  ],
+  back: -BD / 2 + T + 0.001, front: BD / 2,
+};
+const compartment = (sl: Slot): Inside => ROOM.compartments[sl.spot.x < BW / 6 ? 0 : 1];
 type Box = { group: THREE.Group; glass: THREE.Mesh; slots: Slot[]; vel: THREE.Vector3; spin: THREE.Vector3; done: number; body: P.Body };
 
 function makeBox(): Box {
@@ -646,7 +656,7 @@ function makeBox(): Box {
   // The specimens (wingModel, skullModel) are loaded but not placed yet: see RESEARCH.md for
   // what the book actually puts in a box.
   for (const [x, y] of [[-0.3, 0.16], [-0.08, 0.16], [-0.3, -0.16], [-0.08, -0.16], [0.33, 0.14], [0.33, -0.18]])
-    slots.push({ local: new THREE.Vector3(x, y, -0.03), item: null, claimed: false });
+    slots.push({ local: new THREE.Vector3(x, y, -0.03), spot: new THREE.Vector3(x, y, -0.03), item: null, claimed: null });
   group.position.copy(BOX_AT);
   scene.add(group);
   // The glass front too, as a thin board, so nothing drifts in once it's closed.
@@ -670,6 +680,8 @@ type Item = {
   r: number; // how far it sticks out round a hand holding it
   soft?: Glove; // a soft body: pinned at the cuff instead of made kinematic
   frame?: () => THREE.Matrix4; // what its pinned cuff follows
+  shape?: Shape; // worked out when first needed (see learnShapes)
+  glide?: { from: number; to: number; p0: THREE.Vector3; p1: THREE.Vector3; q0: THREE.Quaternion; q1: THREE.Quaternion }; // turning to meet the hand
 };
 
 const items: Item[] = [];
@@ -728,6 +740,44 @@ for (const [src, fixed] of swarm) {
   items.push({ obj: glove.obj, vel: new THREE.Vector3(), spin: new THREE.Vector3(), state: 'drift', body: glove.body, dynamic: true, r: 0.12, soft: glove });
 }
 
+// A piece's shape and how to hold it: a few milliseconds' work, so it's spread over frames, the nearest first.
+let learning: { it: Item; work: ReturnType<typeof shapeOfPiece> } | null = null;
+function learnShapes() {
+  if (!learning) {
+    let best: Item | null = null, d = Infinity;
+    for (const it of items) if (!it.shape && !it.soft && it.state === 'drift' && it.r < 0.25) {
+      const e = it.obj.position.distanceToSquared(LURE);
+      if (e < d) { d = e; best = it; }
+    }
+    if (!best) return;
+    learning = { it: best, work: shapeOfPiece(best.obj) };
+  }
+  // A few steps of it a frame, the same on every machine.
+  for (let i = 0; i < 4; i++) {
+    const r = learning.work.next();
+    if (r.done) { learning.it.shape = r.value; learning = null; return; }
+  }
+}
+// Could it go in an empty box at all?
+const suits = (it: Item) => !!it.soft || (!!it.shape && it.shape.grasps.length > 0 && shallow(it.shape, ROOM)
+  && ROOM.compartments.some((c) => it.shape!.max.x - it.shape!.min.x < c.x1 - c.x0 - 0.016 && it.shape!.max.y - it.shape!.min.y < c.y1 - c.y0 - 0.016));
+// What's in the box, or on its way there.
+const boxed = () => box.slots.flatMap((sl) => { const it = sl.item ?? sl.claimed; return it?.shape ? [{ shape: it.shape, x: sl.local.x, y: sl.local.y }] : []; });
+
+// Pieces just let go of, floating back until they rest against the backdrop.
+const settling: { it: Item; t: number; p0: THREE.Vector3; p1: THREE.Vector3; q0: THREE.Quaternion }[] = [];
+const SETTLE = 2.6, _upright = new THREE.Quaternion();
+function settleIn(dt: number) {
+  for (let i = settling.length - 1; i >= 0; i--) {
+    const s = settling[i];
+    s.t += dt;
+    const e = smoother(s.t / SETTLE);
+    s.it.obj.position.lerpVectors(s.p0, s.p1, e);
+    s.it.obj.quaternion.slerpQuaternions(s.q0, _upright, e);
+    if (s.t >= SETTLE) settling.splice(i, 1);
+  }
+}
+
 // An arm taking an item makes it kinematic: it carries on drifting as it was, untouched by the
 // hand closing on it, until it's held. Back in the swarm it's dynamic again.
 function takeItem(it: Item) {
@@ -752,6 +802,7 @@ function takeItem(it: Item) {
   it.dynamic = false;
 }
 function freeItem(it: Item) {
+  it.glide = undefined;
   if (it.soft) {
     it.soft.unpin();
     it.frame = undefined;
@@ -798,6 +849,7 @@ class Worker {
   phase: 'hold' | 'reach' | 'grip' | 'carry' | 'insert' | 'release' | 'retreat' | 'approach' | 'press' | 'work' | 'back' | 'return' = 'hold';
   item: Item | null = null;
   slot: Slot | null = null;
+  grasp: Grasp | null = null;
   goal = new THREE.Vector3();
   aim = new THREE.Vector3();
   tip = new THREE.Vector3();
@@ -933,14 +985,18 @@ class Worker {
       } else {
         box.group.attach(held.obj);
         P.bodies.RemoveBody(held.body.GetID()); // it's part of the box now
+        settling.push({ it: held, t: -0.5, p0: held.obj.position.clone(), p1: this.slot!.local.clone(), q0: held.obj.quaternion.clone() });
       }
       this.item = null;
     }
-    if (this.phase === 'grip') this.arm.grip(1 - smoother(since / 0.8));
-    if (this.phase === 'release') this.arm.grip(smoother(since / 0.8));
+    // Closed on the piece and no further; opened just enough to let go, then wide once it's clear of the box.
+    const on = this.grasp ? this.grasp.width / 2 / OPEN : 0, off = this.grasp ? Math.min(1, on + SLACK / OPEN) : 1;
+    if (this.phase === 'grip') this.arm.grip(THREE.MathUtils.lerp(1, on, smoother(since / 0.8)));
+    if (this.phase === 'release') this.arm.grip(THREE.MathUtils.lerp(on, off, smoother(since / 0.8)));
+    if (this.phase === 'return' && this.role === 'gripper') this.arm.grip(THREE.MathUtils.lerp(off, 1, smoother(since / 1.5)));
     if (this.item?.state === 'held' && !this.item.soft) {
-      this.item.obj.position.copy(this.arm.tcp());
-      this.item.obj.quaternion.slerp(box.group.quaternion, dt * 1.2);
+      this.arm.flange.getWorldQuaternion(_fq);
+      holdPose(this.grasp!, this.arm.tcp(_v), _fq, this.item.obj.position, this.item.obj.quaternion);
     }
     if (this.tool?.spinner) this.tool.spinner.rotation.z += dt * (this.phase === 'work' ? 25 : 1);
   }
@@ -1002,6 +1058,9 @@ class Worker {
     const obstacles = new Obstacles();
     for (const o of workers) {
       if (o === this) continue;
+      // A piece another arm is on its way to (once it has it, its own track carries it).
+      const it = o.item;
+      if (it && it.state === 'drift') { const a = it.obj.position, b = it.glide?.p1 ?? a; obstacles.add(a.x, a.y, a.z, b.x, b.y, b.z, reachOf(it) + GAP); }
       if (o.role === 'pad') {
         if (o.track) { o.ahead(boxClock, to); o.track.sweep(o.kin, from, to, GAP, obstacles); }
         else for (const c of o.arm.caps) obstacles.add(c.a.x, c.a.y, c.a.z, c.b.x, c.b.y, c.b.z, c.r + 0.15);
@@ -1018,7 +1077,7 @@ class Worker {
   // A short straight move of the tool point onto a goal that may be moving, then staying on it.
   private *follow(tr: Track, phase: string, goal: Goal, stay: number, w: World, minDur: number): Plan<boolean> {
     tr.mark(phase);
-    const { kin } = this, from = new THREE.Vector3(), dirFrom = new THREE.Vector3(), g = new THREE.Vector3(), a = new THREE.Vector3(), p = new THREE.Vector3(), d = new THREE.Vector3();
+    const { kin } = this, from = new THREE.Vector3(), dirFrom = new THREE.Vector3(), g = new THREE.Vector3(), a = new THREE.Vector3(), p = new THREE.Vector3(), d = new THREE.Vector3(), axis = goal.axis && new THREE.Vector3();
     kin.fk(tr.last); kin.tcp(from); kin.approach(dirFrom);
     const start = tr.last, t = tr.t0 + tr.dur;
     goal(t + minDur, g, a);
@@ -1026,7 +1085,7 @@ class Worker {
     for (let k = 1; k <= n; k++) {
       const e = smoother((k * DT) / dur), q = tr.last.slice();
       goal(t + k * DT, g, a);
-      if (kin.ik(q, p.lerpVectors(from, g, e), d.lerpVectors(dirFrom, a, e).normalize(), 5, 0.06, start) > 0.012) return why(phase + ' ik');
+      if (kin.ik(q, p.lerpVectors(from, g, e), d.lerpVectors(dirFrom, a, e).normalize(), 5, 0.06, start, axis && goal.axis!(t + k * DT, axis)) > 0.012) return why(phase + ' ik');
       if ((k % 4 === 0 || k === n) && this.planner.hit(q, w)) return why(phase + ' hit');
       tr.q.push(q);
       if (k % 2 === 0) yield;
@@ -1036,14 +1095,16 @@ class Worker {
 
   // A long move to wherever lets the tool point meet the goal, followed by what comes after it
   // (then), so a pose is only chosen if the work can be done from it.
-  private *go(tr: Track, phase: string, goal: Goal, held: number, then: (tr: Track) => Plan<boolean>, hint?: number[]): Plan<Track | null> {
+  private *go(tr: Track, phase: string, goal: Goal, held: number, then: (tr: Track) => Plan<boolean>, hint?: number[], clearOf?: { a: THREE.Vector3; b: THREE.Vector3; r: number }): Plan<Track | null> {
     const t = tr.t0 + tr.dur, w = this.world(t, t + 10, held), pos = new THREE.Vector3(), dir = new THREE.Vector3();
     goal(t + 4, pos, dir);
+    const axis = goal.axis?.(t + 4, new THREE.Vector3());
+    if (clearOf) w.obstacles.add(clearOf.a.x, clearOf.a.y, clearOf.a.z, clearOf.b.x, clearOf.b.y, clearOf.b.z, clearOf.r);
     const ends: number[][] = [], learnt = (this.knack[phase] ??= []), known = hint ? [...learnt, hint] : learnt;
     for (let k = -known.length; k < 45 && ends.length < 6; k++) {
       const q = k < 0 ? known[known.length + k].slice() : k === 0 ? tr.last.slice() : k === 1 ? this.home.slice()
         : (k % 2 ? tr.last : [0, -0.4, 0, -1.8, 0, 1.9, 0]).map((x, j) => x + range(-1, 1) * (j % 2 ? 0.9 : 2.4));
-      const off = this.kin.ik(q, pos, dir, 80);
+      const off = this.kin.ik(q, pos, dir, 80, 0.2, undefined, axis);
       yield;
       if (off > 0.004) { why(phase + ' ik-off'); continue; }
       if (ends.some((e) => Math.max(...e.map((x, j) => Math.abs(x - q[j]))) < 0.25) || this.planner.hit(q, w)) continue;
@@ -1096,43 +1157,70 @@ class Worker {
     if (!open.length) return false;
     const reach = this.arm.reach * 0.95; // and nothing too big to swing round to the box
     const far = (it: Item) => it.obj.position.distanceTo(this.mount) * (it.soft ? 0.3 : 1); // the glove is the prize
-    const near = items.filter((it) => it.state === 'drift' && it !== grab?.it && it.r < 0.25 && !claimed.has(it) && it.obj.position.distanceTo(this.mount) < reach && far(it) > (it.soft ? 0 : reach * 0.25))
+    const near = items.filter((it) => it.state === 'drift' && it !== grab?.it && it.r < 0.25 && suits(it) && !claimed.has(it) && it.obj.position.distanceTo(this.mount) < reach && far(it) > (it.soft ? 0 : reach * 0.25))
       .filter((it) => boxClock > (refused.get(it) ?? 0))
-      .sort((a, b) => far(a) - far(b)).slice(0, 5);
+      .sort((a, b) => far(a) - far(b));
     if (!near.length) return why('no piece in reach');
+    let tried = 0;
+    const passing = this.world(boxClock, t0 + 12).obstacles; // it stops being knocked aside once it's claimed
     for (const it of near) {
+      if (it.shape && crossed(passing, it.obj.position, reachOf(it))) { why('piece in the way'); continue; }
+      // Where in the box it would fit, and held how.
+      const full = taken(ROOM, boxed()), fits: { grasp: Grasp; slot: Slot; at: THREE.Vector3 }[] = [];
+      if (it.soft) for (const slot of open) fits.push({ grasp: SOFT, slot, at: slot.spot.clone() });
+      else for (const grasp of it.shape!.grasps.slice(0, 4)) for (const slot of open) {
+        const at = spot(it.shape!, grasp, ROOM, compartment(slot), full, slot.spot.x, slot.spot.y);
+        if (at) fits.push({ grasp, slot, at: at.setZ(restsAt(it.shape!, ROOM)) });
+        yield;
+      }
+      if (it.state !== 'drift' || claimed.has(it)) continue; // someone else has it by now
+      if (!fits.length) { refused.set(it, boxClock + 40); why('fits nowhere'); continue; }
+      if (++tried > 5) break;
       refused.set(it, boxClock + 12); // if it turns out there's no clear way to it, leave it a while
       claimed.add(it);
       takeItem(it);
       // It hangs nearly still while the hand comes for it.
-      it.vel.multiplyScalar(0.25);
+      it.vel.multiplyScalar(0.1);
       it.spin.multiplyScalar(0.25);
       this.item = it;
-      const now = boxClock, p0 = it.obj.position.clone(), aim = p0.clone().sub(this.mount).normalize().add(_v.set(range(-1, 1), range(-1, 1), range(-1, 1)).multiplyScalar(0.35)).normalize();
-      const piece = (back: number): Goal => (t, pos, dir) => { pos.copy(p0).addScaledVector(it.vel, t - now).addScaledVector(dir.copy(aim), -back); };
-      const tr = yield* this.go(new Track(t0, this.home.slice()), 'reach', piece(0.15), 0,
-        (a) => this.follow(a, 'reach', piece(0), 0.2, this.world(a.t0 + a.dur, a.t0 + a.dur + 2), 0.9));
-      if (tr) {
+      for (const grasp of [...new Set(fits.map((f) => f.grasp))].slice(0, 2)) {
+        this.grasp = it.soft ? null : grasp;
+        holdAt(this.kin, grasp);
+        const now = boxClock, p0 = it.obj.position.clone(), aim = p0.clone().sub(this.mount).normalize().add(_v.set(range(-1, 1), range(-1, 1), range(-1, 1)).multiplyScalar(0.35)).normalize();
+        // The hand waits clear of the piece, however it's turned, then comes straight in to its front.
+        const piece = (back: number): Goal => (t, pos, dir) => { pos.copy(p0).addScaledVector(it.vel, t - now).addScaledVector(dir.copy(aim), -grasp.at.z - back); };
+        const r = reachOf(it), round = r + Math.hypot(grasp.at.x, grasp.at.y), back = Math.max(0.15, round - grasp.at.z + 0.12);
+        const tr = yield* this.go(new Track(t0, this.home.slice()), 'reach', piece(back), 0,
+          (a) => this.follow(a, 'reach', piece(0), 0.2, this.world(a.t0 + a.dur, a.t0 + a.dur + 2), 0.9), undefined, { a: p0, b: p0.clone().addScaledVector(it.vel, t0 - now + 10), r: round });
+        if (!tr) continue;
+        // And nobody else comes by while it waits.
+        const others = this.world(boxClock, tr.t0 + tr.dur).obstacles;
+        if (crossed(others, it.obj.position, r)) { why('piece in the way'); break; }
         const heldFrom = tr.dur;
         tr.mark('grip'); tr.pause(1.2);
-        // Whichever open slot it can get into, straight if possible.
+        // Whichever place it can get into, either way round.
+        const places = fits.filter((f) => f.grasp === grasp).sort(() => rand() - 0.5);
         for (let k = 0; k < 4; k++) {
-          const ways = this.ways.filter((x) => open.includes(box.slots[x.slot])), way = k < 3 && ways.length ? pickOne(ways) : null;
-          const slot = way ? box.slots[way.slot] : pickOne(open), tilt = way?.tilt ?? tilted(k % 2 ? 0.4 : 0), self = this;
-          const over = boxGoal(slot.local, BD / 2 + 0.35, tilt, true), at = boxGoal(slot.local, 0, tilt);
+          const { slot, at: local } = places[k % places.length], ways = this.ways.filter((x) => box.slots[x.slot] === slot), self = this;
+          this.grasp = it.soft ? null : k % 2 ? { ...grasp, angle: grasp.angle + Math.PI } : grasp;
+          const g = this.grasp ?? grasp, hand = local.clone().add(_v.set(g.at.x, g.at.y, 0));
+          holdAt(this.kin, g);
+          const over = facing(boxGoal(hand, Math.max(BD / 2 + 0.35, BD / 2 + r + 0.05 + g.at.z), STRAIGHT, true), g), at = facing(boxGoal(hand, releaseAt(ROOM), STRAIGHT, true), g);
           let heldTo = 0;
-          const carried = yield* this.go(tr, 'carry', over, it.r, function* (a) {
+          const carried = yield* this.go(tr, 'carry', over, r, function* (a) {
             const t = a.t0 + a.dur, w = self.world(t, t + 9, 0, 6);
             if (!(yield* self.follow(a, 'carry', over, 0.5, w, 0.9))) return false;
             if (!(yield* self.follow(a, 'insert', at, 0, w, 1.5))) return false;
             heldTo = a.dur;
             if (!(yield* self.follow(a, 'release', at, 0.2, w, 1))) return false;
             return yield* self.follow(a, 'retreat', over, 0.5, w, 1.5);
-          }, way?.q);
+          }, ways.length ? pickOne(ways).q : undefined);
           const job = carried && (yield* this.goBack(carried));
           if (!job) continue;
-          job.heldFrom = heldFrom; job.heldTo = heldTo; job.heldR = it.r;
-          slot.claimed = true;
+          job.heldFrom = heldFrom; job.heldTo = heldTo; job.heldR = r;
+          if (!it.soft) this.beckon(it, job);
+          slot.claimed = it;
+          slot.local.copy(local);
           this.slot = slot;
           this.track = job;
           this.arm.grip(1);
@@ -1144,14 +1232,36 @@ class Worker {
     return false;
   }
 
+  // While the hand is on its way, the piece drifts round to meet it: facing it, and just where the
+  // fingers will close. It's there before the hand comes straight in.
+  private beckon(it: Item, job: Track) {
+    const { kin } = this, at = new THREE.Vector3(), p1 = new THREE.Vector3(), q1 = new THREE.Quaternion(), m = new THREE.Matrix4();
+    kin.fk(job.at(job.heldFrom));
+    const M = kin.M[8], s = this.arm.scale;
+    m.set(M[0] / s, M[1] / s, M[2] / s, 0, M[4] / s, M[5] / s, M[6] / s, 0, M[8] / s, M[9] / s, M[10] / s, 0, 0, 0, 0, 1);
+    holdPose(this.grasp!, kin.tcp(at), _fq.setFromRotationMatrix(m), p1, q1);
+    const straight = job.marks.filter((x) => x.phase === 'reach').pop()!.t;
+    it.glide = { from: boxClock, to: job.t0 + straight, p0: it.obj.position.clone(), p1, q0: it.obj.quaternion.clone(), q1 };
+  }
+
   private *startWork(t0: number): Plan<boolean> {
     if ((box.done > 0 && !ONE_BOX) || !box.slots.some((sl) => sl.item)) return false;
-    const filled = box.slots.filter((x) => x.item), busy = range(2, 4), self = this;
+    const filled = box.slots.filter((x) => x.item?.shape && !settling.some((y) => y.it === x.item)), busy = range(2, 4), self = this;
+    if (!filled.length) return false;
+    const pieces = filled.map((x) => ({ shape: x.item!.shape!, at: x.local }));
     for (let k = 0; k < 6; k++) {
-      // workAt stays in the box's frame, so it turns with the box.
-      const ways = this.ways.filter((x) => filled.includes(box.slots[x.slot])), way = k < 4 && ways.length ? pickOne(ways) : null;
-      this.workAt.copy((way ? box.slots[way.slot] : pickOne(filled)).local).add(_v.set(range(-0.05, 0.05), range(-0.05, 0.05), 0.08));
-      const tilt = way?.tilt ?? tilted(k % 2 ? 0.45 : 0), over = boxGoal(this.workAt, 0.15, tilt), at = boxGoal(this.workAt, 0.012, tilt);
+      // Touch the surface of a piece, somewhere there's a clear way in to (workAt stays in the box's frame, so it turns with the box).
+      const filledWays = this.ways.filter((x) => filled.includes(box.slots[x.slot])), way = k < 4 && filledWays.length ? pickOne(filledWays) : null;
+      const slot = way ? box.slots[way.slot] : pickOne(filled), tilt = way?.tilt ?? tilted(k % 2 ? 0.45 : 0), p = slot.item!.shape!.p;
+      let found = false;
+      for (let n = 0; n < 24 && !found; n++) {
+        this.workAt.fromArray(p, 3 * Math.floor(rand() * (p.length / 3))).add(slot.local);
+        found = reaches(this.role, this.workAt, tilt, ROOM, compartment(slot), pieces);
+        if (n % 4 === 3) yield;
+      }
+      if (!found) { why('no way to a surface'); continue; }
+      const touch = toolPast(this.role) + 0.003, out = Math.max(touch + 0.12, (BD / 2 + 0.06 - this.workAt.z) / -tilt.z);
+      const over = alongGoal(this.workAt, out, tilt), at = alongGoal(this.workAt, touch, tilt);
       const tr = yield* this.go(new Track(t0, this.home.slice()), 'approach', over, 0, function* (a) {
         const t = a.t0 + a.dur, w = self.world(t, t + 10, 0, 6);
         return (yield* self.follow(a, 'approach', over, 0.5, w, 0.9)) && (yield* self.follow(a, 'press', at, 0, w, 1.5))
@@ -1226,7 +1336,8 @@ class Worker {
       const slot = n % box.slots.length;
       if (per[slot] >= 4) continue;
       const tilt = tilted(n % 18 < 6 ? 0 : 0.45), q = [0, -0.4, 0, -1.8, 0, 1.9, 0].map((x, j) => x + range(-1, 1) * (j % 2 ? 0.9 : 2.6));
-      boxGoal(box.slots[slot].local, this.role === 'gripper' ? 0 : 0.092, tilt)(t, pos, dir);
+      if (this.role === 'gripper') boxGoal(box.slots[slot].spot, releaseAt(ROOM), STRAIGHT, true)(t, pos, dir); // the palm stays outside
+      else boxGoal(box.slots[slot].spot, 0.092, tilt)(t, pos, dir);
       if (this.kin.ik(q, pos, dir, 80) > 0.004 || this.planner.hit(q, w)) continue;
       per[slot]++;
       this.ways.push({ slot, tilt, q });
@@ -1259,7 +1370,7 @@ class Worker {
       freeItem(it);
       claimed.delete(it);
     }
-    if (this.slot && !this.slot.item) this.slot.claimed = false;
+    if (this.slot && !this.slot.item) { this.slot.claimed = null; this.slot.local.copy(this.slot.spot); }
     this.item = null;
     this.slot = null;
   }
@@ -1287,7 +1398,7 @@ function lure() {
   for (const w of workers) {
     if (w.role !== 'gripper' || !BOX_ARMS.has(w.index)) continue;
     const spot = LURE.clone().setX(LURE.x * Math.sign(w.mount.x)), away = (it: Item) => it.obj.position.distanceTo(spot);
-    const fit = items.filter((it) => it.state === 'drift' && it !== grab?.it && !it.soft && it.r < 0.2 && boxClock > (refused.get(it) ?? 0));
+    const fit = items.filter((it) => it.state === 'drift' && it !== grab?.it && !it.soft && it.r < 0.25 && suits(it) && boxClock > (refused.get(it) ?? 0));
     let have = fit.filter((it) => lured.get(it)?.by === w || (!lured.has(it) && away(it) < 0.7)).length;
     for (const it of fit.filter((it) => !lured.has(it) && away(it) >= 0.7).sort((a, b) => away(a) - away(b))) {
       if (have++ >= 3) break;
@@ -1300,7 +1411,7 @@ const refused = new Map<Item, number>(); // pieces no arm could get to, and when
 const stalls = { frames: 0 }; // ?debug: frames an arm has been held by the safety net
 const why = (what: string) => { stats.why[what] = (stats.why[what] ?? 0) + 1; return false; };
 const shapeOf = (kin: Kin, q: number[]) => {
-  const c = kin.capsules(q), v = kin.tcp(new THREE.Vector3()), out = new Float64Array(c.length + 3);
+  const c = kin.capsules(q), v = kin.held(new THREE.Vector3()), out = new Float64Array(c.length + 3);
   out.set(c); out.set([v.x, v.y, v.z], c.length);
   return out;
 };
@@ -1314,6 +1425,44 @@ const boxGoal = (local: THREE.Vector3, out: number, tilt: THREE.Vector3, flat = 
   boxPose(t, _bp, _bq);
   dir.copy(tilt).applyQuaternion(_bq);
   pos.copy(local).setZ(flat ? out : local.z + out).applyQuaternion(_bq).add(_bp);
+};
+// The same, out along the tool itself, so it goes in and out along its own length.
+const alongGoal = (local: THREE.Vector3, out: number, tilt: THREE.Vector3): Goal => (t, pos, dir) => {
+  boxPose(t, _bp, _bq);
+  dir.copy(tilt).applyQuaternion(_bq);
+  pos.copy(local).applyQuaternion(_bq).add(_bp).addScaledVector(dir, -out);
+};
+const STRAIGHT = new THREE.Vector3(0, 0, -1);
+// And with the hand turned so that the piece it holds sits upright in the box.
+const facing = (goal: Goal, g: Grasp): Goal => Object.assign(goal, { axis: (t: number, out: THREE.Vector3) => {
+  boxPose(t, _bp, _bq);
+  return out.set(Math.cos(g.angle), Math.sin(g.angle), 0).applyQuaternion(_bq);
+} });
+// The piece's pose in a hand holding it by a grasp: fixed, from the moment the fingers close until they open.
+const SOFT: Grasp = { at: new THREE.Vector3(), angle: 0, width: 0 };
+const _fq = new THREE.Quaternion(), _hq = new THREE.Quaternion(), EIGHTH = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), -Math.PI / 4);
+function holdPose(g: Grasp, tcp: THREE.Vector3, flange: THREE.Quaternion, pos: THREE.Vector3, quat: THREE.Quaternion) {
+  quat.copy(flange).multiply(EIGHTH).multiply(handTurn(g.angle, _hq).invert());
+  pos.copy(g.at).applyQuaternion(quat).negate().add(tcp);
+}
+// And the middle of it as the planner sees it, in the flange's frame.
+function holdAt(kin: Kin, g: Grasp) {
+  kin.heldAt.copy(g.at).negate().applyQuaternion(handTurn(g.angle, _hq).invert()).applyQuaternion(EIGHTH).divideScalar(ARM_SCALE).add(kin.arm.tcpOffset);
+}
+// Is a ball here in the way of any of these?
+function crossed({ data: d, n }: Obstacles, p: THREE.Vector3, r: number) {
+  for (let i = 0; i < n; i++) {
+    const o = i * OB, rr = d[o + 6] + r;
+    if (segSeg2(p.x, p.y, p.z, p.x, p.y, p.z, d[o], d[o + 1], d[o + 2], d[o + 3], d[o + 4], d[o + 5]) < rr * rr) return true;
+  }
+  return false;
+}
+// How far a piece sticks out from its middle, at most.
+const reachOf = (it: Item) => {
+  if (!it.shape) return it.r;
+  let r = 0;
+  for (let i = 0, p = it.shape.p; i < p.length; i += 3) r = Math.max(r, p[i] ** 2 + p[i + 1] ** 2 + p[i + 2] ** 2);
+  return Math.sqrt(r);
 };
 // Straight in, or leaning up to lean either way: the middle ring has to come in at an angle.
 const tilted = (lean: number) => new THREE.Vector3(range(-lean, lean), range(-lean, lean), -1).normalize();
@@ -1478,7 +1627,7 @@ const tools: ToolKind[] = ['pliers', 'hexdriver', 'knife', 'saw', 'drill'];
 
 // Every link capsule is a kinematic body in Jolt, so the arms bat the debris about.
 const Y = new THREE.Vector3(0, 1, 0);
-const armBodies = workers.flatMap((w) => w.arm.caps.map((cap) => {
+const armBodies = workers.flatMap((w) => [...w.arm.caps, ...w.arm.wide].map((cap) => {
   const at = new THREE.Vector3().addVectors(cap.a, cap.b).multiplyScalar(0.5);
   const rot = new THREE.Quaternion().setFromUnitVectors(Y, tmp0.subVectors(cap.b, cap.a).normalize());
   const body = P.addBody(P.capsule(cap.a.distanceTo(cap.b) / 2, cap.r), at, rot, 'kinematic');
@@ -1506,6 +1655,41 @@ if (params.has('debug')) (window as any).clearance = () => {
     if (m < w.arm.clearance) near++;
   }
   return { near: near / total, min, pair: worst };
+};
+// ?debug: how deep (metres) anything in the box or in a hand is into something it shouldn't be: pieces
+// into the box, and the hands into the pieces they hold and the ones already placed.
+if (params.has('debug')) (window as any).touching = () => {
+  const out: Record<string, number> = {}, v = new THREE.Vector3(), m = new THREE.Matrix4(), one = new THREE.Vector3(1, 1, 1);
+  const add = (k: string, d: number) => { if (d > 0) out[k] = Math.max(out[k] ?? 0, d); };
+  const boards = box.group.children.flatMap((o) => {
+    const g = (o as THREE.Mesh).geometry;
+    return g instanceof THREE.BoxGeometry ? [{ at: o.position, h: new THREE.Vector3(g.parameters.width, g.parameters.height, g.parameters.depth).multiplyScalar(0.5) }] : [];
+  });
+  const within = (c: number[], h: number[]) => Math.min(h[0] - Math.abs(v.x - c[0]), h[1] - Math.abs(v.y - c[1]), h[2] - Math.abs(v.z - c[2]));
+  const pieces = [...box.slots.map((sl) => sl.item), ...workers.map((w) => (w.item?.state === 'held' ? w.item : null))].filter((it): it is Item => !!it?.shape);
+  scene.updateMatrixWorld();
+  for (const it of new Set(pieces)) {
+    const p = it.shape!.p, world = new THREE.Matrix4().compose(it.obj.getWorldPosition(new THREE.Vector3()), it.obj.getWorldQuaternion(new THREE.Quaternion()), one);
+    m.copy(box.group.matrixWorld).invert().multiply(world);
+    for (let i = 0; i < p.length; i += 3) {
+      v.fromArray(p, i).applyMatrix4(m);
+      for (const b of boards) add('piece in box', within(b.at.toArray(), b.h.toArray()));
+    }
+    for (const w of workers) {
+      const { left, right } = w.arm;
+      if (w.role !== 'gripper' || !left || !right) continue;
+      // The hand in its own frame: the palm, and the two fingers (measured from hand.glb).
+      const tip = left.parent!, k = v.setFromMatrixColumn(tip.matrixWorld, 0).length();
+      m.copy(tip.matrixWorld).invert().multiply(world);
+      for (let i = 0; i < p.length; i += 3) {
+        v.fromArray(p, i).applyMatrix4(m);
+        const what = w.item === it ? 'hand in its piece' : 'hand in a placed piece';
+        add(what, k * within([0, 0, 0.033], [0.03, 0.1, 0.033]));
+        for (const f of [left, right]) add(what, k * within([0, f.position.y + Math.sign(f.position.y) * 0.0132, 0.089], [0.0105, 0.0132, 0.0233]));
+      }
+    }
+  }
+  return out;
 };
 // ?debug: average joint jerk per arm per frame since the last call (radians), and the worst arm.
 if (params.has('debug')) (window as any).jitter = () => {
@@ -1696,6 +1880,8 @@ function calmSpin(it: Item, dt: number) {
 let clock = 0, boxClock = 0; // the arms' clock: runs only while they work, at the panel's Speed, and the box turns by it
 function step(dt: number) {
   clock += dt;
+  // Where the hands and tools at work are: the swarm makes way for them, gently.
+  const working = workers.filter((w) => w.role !== 'pad' && w.track && boxClock > w.track.t0).map((w) => w.arm.tcp());
   for (const it of items) {
     if (it.state !== 'drift') continue;
     if (grab?.it === it) { pull(it, dt); if (!it.soft) calmSpin(it, dt); continue; }
@@ -1718,7 +1904,13 @@ function step(dt: number) {
       continue;
     }
     if (!it.dynamic) {
-      // Claimed: drifts on as it was until the hand closes on it.
+      // Claimed: drifts on as it was until the hand closes on it, coming round to meet it.
+      if (it.glide) {
+        const { from, to, p0, p1, q0, q1 } = it.glide, e = smoother((boxClock + dt * anim.speed - from) / (to - from));
+        it.obj.position.copy(p0).addScaledVector(it.vel, boxClock - from).lerp(p1, e);
+        it.obj.quaternion.slerpQuaternions(q0, q1, e);
+        continue;
+      }
       it.obj.position.addScaledVector(it.vel, dt * anim.speed); // on the arms' clock, as planned
       it.obj.rotation.x += it.spin.x * dt;
       it.obj.rotation.y += it.spin.y * dt;
@@ -1734,6 +1926,10 @@ function step(dt: number) {
     if (toS.length() > spread.r) it.vel.addScaledVector(toS.normalize(), dt * 0.04);
     if (p.distanceTo(THORAX) < 1.5) it.vel.addScaledVector(tmp.copy(p).sub(THORAX).normalize(), dt * 0.3);
     if (p.distanceTo(box.group.position) < 0.8) it.vel.addScaledVector(tmp.copy(p).sub(box.group.position).normalize(), dt * 0.3);
+    for (const at of working) {
+      const d = p.distanceTo(at), near = Math.min(it.r, 0.3) + 0.35;
+      if (d < near) it.vel.addScaledVector(tmp.copy(p).sub(at).normalize(), dt * 0.8 * (1 - d / near));
+    }
     if (p.length() > R - 0.6) it.vel.addScaledVector(p, -dt * 0.02);
     if (p.y < 0.5) it.vel.y += dt * 0.2;
     const l = lured.get(it);
@@ -1764,6 +1960,8 @@ function step(dt: number) {
   if (!still.on) {
     boxClock += dt * anim.speed;
     updateBox(dt, boxClock);
+    learnShapes();
+    settleIn(dt * anim.speed);
     schedule(dt);
     for (const w of workers) w.update(dt, clock, boxClock);
   } else for (const w of workers) if (w.role !== 'pad') w.hold(clock);

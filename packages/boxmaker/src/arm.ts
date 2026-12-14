@@ -98,6 +98,7 @@ export class Arm {
   // obstacles: the other arms' capsules. clearance: the gap between surfaces they keep.
   caps: Capsule[] = [];
   obstacles: Capsule[] = [];
+  wide: Capsule[] = []; // the hand's full width, for knocking the debris aside only
   clearance: number;
   selfPairs: { i: number; j: number; allow: number }[] = [];
   spheres: { local: THREE.Vector3; r: number; w: THREE.Vector3 }[][] = [];
@@ -147,6 +148,8 @@ export class Arm {
     cap(this.flange, new THREE.Vector3(0, 0, hand ? 0.03 : 0.005), this.tcpOffset.clone().multiplyScalar(0.85), hand ? 0.05 : 0.04, 7);
     // The hand is much wider than it is deep: a bar across it, turned with it on the flange.
     if (hand) cap(this.flange, new THREE.Vector3(-0.055, -0.055, 0.02), new THREE.Vector3(0.055, 0.055, 0.02), 0.045, 7);
+    if (hand) this.wide.push({ link: this.flange, la: new THREE.Vector3(-0.07, -0.07, 0.03), lb: new THREE.Vector3(0.07, 0.07, 0.03), a: new THREE.Vector3(), b: new THREE.Vector3(), r: 0.04 * scale, joints: 7 },
+      { link: this.flange, la: new THREE.Vector3(-0.04, -0.04, 0.09), lb: new THREE.Vector3(0.04, 0.04, 0.09), a: new THREE.Vector3(), b: new THREE.Vector3(), r: 0.022 * scale, joints: 7 });
     // Self-collision uses spheres packed inside each link's collision hull (scripts/fit_spheres.py),
     // which follow the real shapes far more closely than one capsule per link. Links two or more
     // joints apart are checked.
@@ -187,7 +190,7 @@ export class Arm {
   update(angles = this.theta) {
     for (let i = 0; i < 7; i++) this.links[i + 1].quaternion.copy(this.rest[i]).multiply(_q.setFromAxisAngle(ZAXIS, angles[i]));
     this.root.updateMatrixWorld(true);
-    for (const c of this.caps) {
+    for (const c of [...this.caps, ...this.wide]) {
       c.link.localToWorld(c.a.copy(c.la));
       c.link.localToWorld(c.b.copy(c.lb));
     }
