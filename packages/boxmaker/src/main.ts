@@ -736,7 +736,7 @@ for (const [src, fixed] of swarm) {
 
 // The glove, a soft body, drifting among the rest.
 {
-  const glove = new Glove(gloveModel, scene, spawnPosition(new THREE.Vector3()), new THREE.Quaternion().random());
+  const glove = new Glove(gloveModel, scene, spawnPosition(new THREE.Vector3()), new THREE.Quaternion().setFromEuler(new THREE.Euler(range(-3, 3), range(-1.5, 1.5), range(-3, 3))));
   items.push({ obj: glove.obj, vel: new THREE.Vector3(), spin: new THREE.Vector3(), state: 'drift', body: glove.body, dynamic: true, r: 0.12, soft: glove });
 }
 
