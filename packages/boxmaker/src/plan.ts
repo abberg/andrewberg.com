@@ -11,7 +11,8 @@ import { JOINTS, solve6, type Arm } from './arm';
 // at a piece or a slot are solved by IK along the way and checked sample by sample. Planning is a
 // generator counted in collision checks, so it spreads over frames instead of stalling one.
 
-export type Goal = (t: number, pos: THREE.Vector3, dir: THREE.Vector3) => void;
+// axis: which way the hand's fingers close, for a goal that cares how the hand is turned about dir.
+export type Goal = ((t: number, pos: THREE.Vector3, dir: THREE.Vector3) => void) & { axis?: (t: number, out: THREE.Vector3) => THREE.Vector3 };
 
 // Obstacles are capsules, flat: ax ay az bx by bz r, then the bounding sphere cx cy cz cr.
 export const OB = 11;
@@ -117,8 +118,10 @@ export class Kin {
   M: Float64Array[] = []; // world: 3×4, row major
   caps: Float64Array; // world: ax ay az bx by bz per capsule
   nc: number;
+  heldAt: THREE.Vector3; // the middle of the piece in the hand, in the flange's frame
   homeClear: number[] = []; // how close each capsule sits to the thorax at home
   constructor(public arm: Arm) {
+    this.heldAt = arm.tcpOffset.clone();
     const zero = [0, 0, 0, 0, 0, 0, 0];
     arm.update(zero);
     const flat = (m: THREE.Matrix4) => { const e = m.elements; return Float64Array.of(e[0], e[4], e[8], e[12], e[1], e[5], e[9], e[13], e[2], e[6], e[10], e[14]); };
@@ -170,22 +173,32 @@ export class Kin {
     const m = this.M[8], z = this.arm.tcpOffset.z;
     return out.set(m[2] * z + m[3], m[6] * z + m[7], m[10] * z + m[11]);
   }
+  held(out: THREE.Vector3) {
+    const m = this.M[8], p = this.heldAt;
+    return out.set(m[0] * p.x + m[1] * p.y + m[2] * p.z + m[3], m[4] * p.x + m[5] * p.y + m[6] * p.z + m[7], m[8] * p.x + m[9] * p.y + m[10] * p.z + m[11]);
+  }
+  // Which way the fingers close: the hand is mounted an eighth of a turn round on the flange.
+  axis(out: THREE.Vector3) { const m = this.M[8]; return out.set(m[0] + m[1], m[4] + m[5], m[8] + m[9]).normalize(); }
   approach(out: THREE.Vector3) { const m = this.M[8]; return out.set(m[2], m[6], m[10]).normalize(); }
 
   // Damped least squares onto a point and facing (free to turn about its own axis), staying near
   // the given posture. Moves q in place; returns how far off it ends up.
   private J = Array.from({ length: 6 }, () => new Array(7).fill(0));
   private e = new Array(6).fill(0);
-  ik(q: number[], pos: THREE.Vector3, dir: THREE.Vector3, iterations: number, stepMax = 0.2, posture?: number[]) {
-    const { J, e } = this, p = new THREE.Vector3(), z = new THREE.Vector3(), W = 1;
+  ik(q: number[], pos: THREE.Vector3, dir: THREE.Vector3, iterations: number, stepMax = 0.2, posture?: number[], axis?: THREE.Vector3) {
+    const { J, e } = this, p = new THREE.Vector3(), z = new THREE.Vector3(), y = new THREE.Vector3(), W = 1;
     for (let it = 0; ; it++) {
       this.fk(q);
       this.tcp(p); this.approach(z);
-      const off = p.distanceTo(pos) + 0.3 * Math.max(0, 1 - z.dot(dir));
+      // With an axis to meet as well, how far round the hand still has to turn about dir.
+      let turn = 0;
+      if (axis) { this.axis(y); const c = y.dot(axis); turn = Math.atan2(y.cross(axis).dot(z), c); }
+      const off = p.distanceTo(pos) + (axis ? 0.15 * (z.angleTo(dir) + Math.abs(turn)) : 0.3 * Math.max(0, 1 - z.dot(dir)));
       stats.checks += 0.4; // an iteration costs rather less than a collision check
       if (it >= iterations || off < 5e-4 || (it === 25 && off > 0.5)) return off;
       e[0] = pos.x - p.x; e[1] = pos.y - p.y; e[2] = pos.z - p.z;
       e[3] = (z.y * dir.z - z.z * dir.y) * W; e[4] = (z.z * dir.x - z.x * dir.z) * W; e[5] = (z.x * dir.y - z.y * dir.x) * W;
+      if (turn) { turn = Math.sin(turn / 2) * 2; e[3] += z.x * turn; e[4] += z.y * turn; e[5] += z.z * turn; }
       for (let i = 0; i < 7; i++) {
         const m = this.M[i + 1], s = 1 / Math.hypot(m[2], m[6], m[10]), ax = m[2] * s, ay = m[6] * s, az = m[10] * s;
         const rx = p.x - m[3], ry = p.y - m[7], rz = p.z - m[11];
@@ -242,7 +255,7 @@ export class Planner {
       let ax, ay, az, bx, by, bz, r, link;
       if (i === kin.nc) {
         if (!w.held) break;
-        kin.tcp(this.v); ax = bx = this.v.x; ay = by = this.v.y; az = bz = this.v.z; r = w.held + HELD_GAP; link = 9;
+        kin.held(this.v); ax = bx = this.v.x; ay = by = this.v.y; az = bz = this.v.z; r = w.held + HELD_GAP; link = 9;
       } else {
         const o = i * 6; ax = caps[o]; ay = caps[o + 1]; az = caps[o + 2]; bx = caps[o + 3]; by = caps[o + 4]; bz = caps[o + 5];
         r = arm.caps[i].r; link = Math.min(8, i);
@@ -424,7 +437,7 @@ export class Track {
     });
   }
   phase(t: number) { let p = this.marks[0].phase; for (const m of this.marks) if (m.t <= t + 1e-6) p = m.phase; return p; }
-  finish(kin: Kin) { this.shape = this.q.map((q) => { const c = kin.capsules(q), v = kin.tcp(new THREE.Vector3()); const out = new Float64Array(c.length + 3); out.set(c); out[c.length] = v.x; out[c.length + 1] = v.y; out[c.length + 2] = v.z; return out; }); }
+  finish(kin: Kin) { this.shape = this.q.map((q) => { const c = kin.capsules(q), v = kin.held(new THREE.Vector3()); const out = new Float64Array(c.length + 3); out.set(c); out[c.length] = v.x; out[c.length + 1] = v.y; out[c.length + 2] = v.z; return out; }); }
 
   // Where this arm will be between two moments, as obstacles: one pose for every few centimetres
   // it moves, with that spacing added to the margin.
