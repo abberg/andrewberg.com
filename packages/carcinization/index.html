@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:,">
+  <title>Carcinization — Andrew Berg</title>
+  <style>
+    /* --ink has to be a six-digit hex colour, as the tesseract is drawn with it too. */
+    :root { --paper: #527bbc; --ink: #fffaf0; --faint: #fffaf0; --track: #37557b; }
+    html, body { margin: 0; height: 100%; overflow: hidden; background: var(--paper); }
+    canvas { display: block; touch-action: none; }
+    /* The thumbnail capture shows the picture alone. */
+    body[data-thumbnail] #loading { display: none !important; }
+    /* Shown while the models load and the first frames are got ready. */
+    #loading { position: fixed; inset: 0; display: grid; place-items: center; background: var(--paper); z-index: 2000; transition: opacity 0.6s ease; }
+    #loading.done { opacity: 0; pointer-events: none; }
+    #loading .box { display: grid; justify-items: center; gap: 14px; font: 600 14px/1.3 system-ui, sans-serif; color: var(--ink); letter-spacing: 0.02em; }
+    #loading p { margin: 0; min-height: 1.3em; text-align: center; }
+    #loading #note { max-width: 300px; font-weight: 400; color: var(--faint); overflow-wrap: anywhere; }
+    #loading button { font: inherit; color: inherit; background: none; border: 1px solid var(--faint); border-radius: 4px; padding: 10px 18px; cursor: pointer; }
+    #loading.failed .meter, #loading.failed #tesseract { display: none; }
+    #loading .meter { width: 160px; height: 2px; background: var(--track); overflow: hidden; }
+    #loading .meter i { display: block; height: 100%; background: var(--ink); transform: scaleX(0); transform-origin: 0 0; transition: transform 0.3s ease; }
+  </style>
+</head>
+<body>
+<div id="loading" role="progressbar" aria-label="Loading" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="box"><div id="tesseract"></div><p id="status" aria-live="polite">Loading</p><div class="meter"><i></i></div><p id="note" aria-live="polite"></p><button id="again" type="button" hidden>Try again</button></div></div>
+<script>
+// The loading screen never just sits there: it says so if something breaks, or if nothing has moved for a while.
+(function () {
+  var screen = document.getElementById('loading'), text = document.getElementById('status');
+  var note = document.getElementById('note'), again = document.getElementById('again');
+  var failed = false, moved = performance.now();
+  again.onclick = function () { location.reload(); };
+  window.loadingFailed = function (what, why) {
+    if (failed) return;
+    failed = true;
+    text.textContent = what || 'Something went wrong while loading.';
+    note.textContent = why ? String(why).slice(0, 200) : '';
+    again.hidden = false;
+    screen.classList.remove('done');
+    screen.classList.add('failed');
+  };
+  var broke = function (why) { if (!screen.classList.contains('done')) window.loadingFailed('', why && why.message || why); };
+  addEventListener('error', function (e) { if (e.error || /\.js|main\.ts/.test(e.filename || '')) broke(e.error || e.message); });
+  addEventListener('unhandledrejection', function (e) { broke(e.reason); });
+  new MutationObserver(function () { moved = performance.now(); if (!failed && note.textContent) { note.textContent = ''; again.hidden = true; } }).observe(text, { childList: true, characterData: true, subtree: true });
+  var watch = setInterval(function () {
+    if (failed || screen.classList.contains('done')) { clearInterval(watch); return; }
+    var quiet = performance.now() - moved;
+    if (quiet > 10000) note.textContent = quiet > 45000 ? 'This is taking much longer than it should.' : 'Still working. This can take a while on a phone.';
+    again.hidden = quiet <= 45000;
+  }, 1000);
+})();
+</script>
+<!--
+  "Tesseract" loader by onemilliontools.com
+  https://loading.onemilliontools.com/loaders/tesseract
+  License: CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)
+  Keep this notice, or credit "onemilliontools.com" with a link, wherever you use it.
+  Trimmed to what this page uses; it stops once the loading screen has faded.
+-->
+<script>
+(function () {
+  // The drawing runs in a worker on an OffscreenCanvas where the browser can, so it keeps
+  // turning while the page's own thread is busy setting up the scene and building shaders; elsewhere it
+  // runs here as before. tesseract() is written to work in either place: it's sent to the
+  // worker as source text.
+  function tesseract(cv, s0, still, c1) {
+    var TAU = Math.PI * 2;
+    function mix(a, b, k) { var h = function (c) { return [1, 3, 5].map(function (i) { return parseInt(c.slice(i, i + 2), 16); }); }; var A = h(a), B = h(b); return 'rgb(' + A.map(function (v, j) { return Math.round(v + (B[j] - v) * k); }).join() + ')'; }
+    function dot(x, px, py, r, col, al) { x.globalAlpha = al; x.fillStyle = col; x.beginPath(); x.arc(px, py, r, 0, TAU); x.fill(); }
+    var x = cv.getContext('2d');
+    x.setTransform(s0, 0, 0, s0, 0, 0);
+
+    var T = 7000, S = 25, C = 48, V = [], E = [];
+    for (var i = 0; i < 16; i++) V.push([i & 1 ? 1 : -1, i & 2 ? 1 : -1, i & 4 ? 1 : -1, i & 8 ? 1 : -1]);
+    for (i = 0; i < 16; i++) for (var b = 0; b < 4; b++) if (!(i & (1 << b))) E.push([i, i | (1 << b)]);
+    var tint = mix(c1, '#ffffff', 0.55);
+    function rot(p, i, j, a) { var c = Math.cos(a), s = Math.sin(a), u = p[i], v = p[j]; p[i] = u * c - v * s; p[j] = u * s + v * c; }
+    function draw(t) {
+      x.clearRect(0, 0, 96, 96);
+      var a = TAU * t / T, P = V.map(function (v) {
+        var p = v.slice();
+        rot(p, 0, 3, a); rot(p, 2, 3, a * 2); rot(p, 0, 1, 0.55); rot(p, 1, 2, 0.5);
+        var k = 1 / (2.7 - p[3]); // 4D -> 3D
+        var X = p[0] * k * 1.9, Y = p[1] * k * 1.9, Z = p[2] * k * 1.9;
+        var q = 1 / (3.2 - Z * 1.2); // 3D -> 2D
+        return [C + X * q * S * 1.55, C + Y * q * S * 1.55, Z, p[3]];
+      });
+      x.lineCap = 'round';
+      E.map(function (e) { return [e, (P[e[0]][2] + P[e[1]][2]) / 2]; }).sort(function (u, v) { return u[1] - v[1]; }).forEach(function (ez) {
+        var e = ez[0], k = (ez[1] + 1.6) / 3.2;
+        x.strokeStyle = c1; x.globalAlpha = 0.25 + 0.6 * Math.max(0, Math.min(1, k)); x.lineWidth = 0.7 + 1.1 * k;
+        x.beginPath(); x.moveTo(P[e[0]][0], P[e[0]][1]); x.lineTo(P[e[1]][0], P[e[1]][1]); x.stroke();
+      });
+      P.forEach(function (p) { var k = Math.max(0, Math.min(1, (p[2] + 1.6) / 3.2)); dot(x, p[0], p[1], 1 + 1.3 * k, tint, 0.55 + 0.45 * k); });
+      x.globalAlpha = 1;
+    }
+
+    // A worker without requestAnimationFrame (older Safari) ticks on a timer instead.
+    var raf = typeof requestAnimationFrame == 'function' ? requestAnimationFrame : function (f) { return setTimeout(function () { f(performance.now()); }, 16); };
+    var caf = typeof cancelAnimationFrame == 'function' ? cancelAnimationFrame : clearTimeout;
+    var VT = 0, last = 0, id = 0;
+    function frame(t) {
+      var d = t - last; last = t;
+      if (d > 0 && d < 200) VT += d;
+      draw(VT);
+      id = raf(frame);
+    }
+    if (still) draw(2000); else id = raf(frame);
+    return function stop() { caf(id); };
+  }
+
+  var root = document.getElementById('tesseract');
+  var SIZE = 80, ink = getComputedStyle(document.documentElement).getPropertyValue('--ink').trim();
+  var cv = document.createElement('canvas');
+  cv.setAttribute('aria-hidden', 'true');
+  cv.style.display = 'block';
+  var dpr = Math.min(3, Math.max(1, devicePixelRatio || 1)), k0 = SIZE / 96, s0 = dpr * k0;
+  cv.width = Math.round(96 * s0); cv.height = Math.round(96 * s0);
+  cv.style.width = cv.style.height = SIZE + 'px';
+  root.appendChild(cv);
+  var still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  var stop, worker;
+  // Held still, it's drawn once, so there's nothing to keep off the page's thread.
+  if (!still && cv.transferControlToOffscreen && typeof Worker == 'function') {
+    try {
+      if (!new OffscreenCanvas(1, 1).getContext('2d')) throw 0; // 2D in an OffscreenCanvas, not just WebGL
+      var url = URL.createObjectURL(new Blob(['var stop; onmessage = function (e) { stop = (' + tesseract + ')(e.data.canvas, e.data.s0, false, e.data.ink); };'], { type: 'text/javascript' }));
+      worker = new Worker(url);
+      URL.revokeObjectURL(url);
+      var off = cv.transferControlToOffscreen();
+      worker.postMessage({ canvas: off, s0: s0, ink: ink }, [off]);
+      stop = function () { worker.terminate(); };
+    } catch (e) { if (worker) worker.terminate(); worker = null; }
+  }
+  if (!worker) stop = tesseract(cv, s0, still, ink);
+
+  // Stop drawing once the page has taken over and the screen has faded out.
+  var screen = document.getElementById('loading');
+  new MutationObserver(function (m, o) {
+    if (!screen.classList.contains('done')) return;
+    o.disconnect();
+    setTimeout(function () { stop(); cv.remove(); }, 700);
+  }).observe(screen, { attributes: true, attributeFilter: ['class'] });
+})();
+</script>
+<script type="module" src="./src/main.ts"></script>
+</body>
+</html>

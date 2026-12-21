@@ -1,0 +1,10 @@
+{
+  "title": "__TITLE__",
+  "description": "A short description.",
+  "category": "3D study",
+  "order": 0,
+  "thumbnail": {
+    "path": "?thumbnail=1",
+    "readySelector": "html[data-thumbnail-ready=\"true\"]"
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "title": "Carcinization",
+  "description": "A procedural mech, painted in brushstrokes and inked by hand, that never stops walking and never stops turning into another: shells, claws, tanks, skirts and shields melt from one seeded design into the next, boiling like hand-drawn animation. Drag to turn it.",
+  "category": "3D study",
+  "order": 52,
+  "thumbnail": {
+    "path": "?thumbnail=1",
+    "readySelector": "html[data-thumbnail-ready=\"true\"]"
+  }
+}

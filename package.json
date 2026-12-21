@@ -21,6 +21,7 @@
     "build": "npm run prepare:site && npm run build --workspace=@andrew/site",
     "prepare:site": "node scripts/prepare-site.mjs",
     "thumbnails": "node scripts/thumbnails.mjs",
+    "new-sketch": "node scripts/new-sketch.mjs",
     "preview": "npm run preview --workspace=@andrew/site",
     "browsers:install": "playwright install chromium --only-shell",
     "prepare": "husky"
